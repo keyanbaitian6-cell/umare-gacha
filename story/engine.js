@@ -29,7 +29,7 @@ function condOf(tok, e) {
   if (m = /^勤(\d+)$/.exec(tok)) return (s, X) => X.a - (s.fl.ja ?? X.a) >= +m[1];
   if (m = /^糸:([^+]+)(?:\+(\d+))?$/.exec(tok)) { e.th = m[1]; const w = +(m[2] || 0); return (s, X) => { const h = s.th?.[m[1]]; return !!h && X.a - h.a >= w && (!h.n || !X.dead.has(h.n)); }; }
   if (m = /^(土地|県|才|家|族|職|性|兄弟数):(.+)$/.exec(tok)) { const L = m[2].split('/'), k = m[1]; return s => k === '土地' ? L.includes(REGION(s.pref)) : k === '県' ? L.some(x => s.pref.startsWith(x)) : k === '才' ? L.some(t => s.tal.includes(t)) : k === '家' ? L.includes(s.wealth) : k === '族' ? L.some(x => s.fam.includes(x)) : k === '性' ? s.sex === L[0] : s.fl.job && !s.fl.ret && L.includes(jobCat(s)); }
-  if (m = /^節:(.+)$/.exec(tok)) { e.ms = m[1]; return s => !(s.tp?.['節' + m[1]]) && ({ 進路: !s.fl.u, 就職: !s.fl.job, 退職: s.fl.job && !s.fl.ret }[m[1]] ?? true); }
+  if (m = /^節:(.+)$/.exec(tok)) { e.ms = m[1]; return s => !(s.tp?.['節' + m[1]]) && ({ 進路: !s.fl.u, 就職: !s.fl.job && s.age >= 12 * ({ univ: 22, voc: 20 }[s.fl.u] || 18), 退職: s.fl.job && !s.fl.ret }[m[1]] ?? true); }
   const S = { 独: (s, X) => !X.相, 恋: (s, X) => X.相 && !s.fl.wed, 婚: (s, X) => X.相 && s.fl.wed, 職: s => s.fl.job && !s.fl.ret, 退: s => s.fl.ret, 無職: s => !s.fl.job, 大人: s => s.co === 'r', 大学: s => s.fl.u === 'univ', 専門: s => s.fl.u === 'voc', 子無: (s, X) => !X.子.length, 親: (s, X) => X.母 || X.父, 都会: s => /東京|大阪|神奈川|愛知|埼玉|千葉|福岡|京都|兵庫/.test(s.pref), 雪国: s => /北海道|青森|秋田|山形|新潟|富山|石川|福井|長野|岩手/.test(s.pref), 実家: s => /実家/.test(s.lb.home || '実家') }[tok]; if (S) return (s, X) => !!S(s, X);
   if (/^(友|相|子|孫|兄弟|母|父|祖)$/.test(tok)) return (s, X) => Array.isArray(X[tok]) ? X[tok].length > 0 : !!X[tok];
   throw new Error('条件がわからない: ' + tok);

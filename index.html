@@ -4,7 +4,22 @@
 <meta charset="utf-8">
 <title>うまれガチャ</title>
 <meta name="claude:search" content="日本のどこかに0歳で生まれ、最期まで一生を生きる人生シミュレーションゲーム。ガチャの機械を回して都道府県・家庭・才能を引き、選んだ行動や自由に書いた行動で物語が進む。47都道府県・24の職業・時代ごとの台本を内蔵し、AIの利用枠を使わずに遊べる（AIの語りにも切りかえ可）。ふつうコースと大人コース（R-18）。人物との会話、お財布、SNS、実績、制覇地図、図鑑、お題、お守り、子の人生へ続く家系。黄色い壁と赤いガチャ機械の絵柄。人生ゲーム、テキストアドベンチャー、人生ガチャ。">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="日本のどこかに0歳で生まれ、最期まで一生を生きる人生ゲーム。広告も回数制限もなし。47都道府県・24の職業・時代ごとの出来事を、選択肢か自分の言葉で進みます。">
+<meta property="og:title" content="うまれガチャ">
+<meta property="og:description" content="回すまで、どこのだれに生まれるかわからない。0歳から最期まで、一生を生きる人生ゲーム。">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="ja_JP">
+<meta property="og:url" content="https://keyanbaitian6-cell.github.io/umare-gacha/">
+<meta property="og:image" content="https://keyanbaitian6-cell.github.io/umare-gacha/icons/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#ffd42e" media="(prefers-color-scheme:light)">
+<meta name="theme-color" content="#5c1230" media="(prefers-color-scheme:dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="うまれガチャ">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icons/apple-180.png">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23fff'/%3E%3Cpath d='M1 16a15 15 0 0 1 30 0z' fill='%23d9281f'/%3E%3Ccircle cx='16' cy='16' r='14.4' fill='none' stroke='%23241a2e' stroke-width='1.2'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=Zen+Maru+Gothic:wght@500;700&display=swap" rel="stylesheet">
@@ -12,15 +27,16 @@
 </head>
 <body>
 <main id="title">
-  <div class="bar"><span id="aiBadge">語り手：内蔵の台本（利用枠なし）</span><button id="mAi" class="quiet">語り手の設定</button><claude-share></claude-share></div>
+  <div class="bar"><span id="aiBadge">語り手：内蔵の台本（利用枠なし）</span><button id="mAi" class="quiet">設定</button><claude-share></claude-share></div>
   <section class="hero">
     <div class="copy">
       <h1>うまれガチャ</h1>
-      <p>47都道府県のどこか、どんな家に生まれるかは回すまでわからない。0歳から最期まで、行動を言葉で入力して一生を生きる人生ゲーム。</p>
+      <p>47都道府県のどこか、どんな家に生まれるかは回すまでわからない。0歳から最期まで、選んだり、自分の言葉で書いたりしながら、一生を生きる人生ゲーム。</p>
     </div>
     <button id="machine" aria-label="ガチャを回す"></button>
     <div class="start">
       <div id="course" class="seg" role="group" aria-label="コース"><button type="button" data-co="n">ふつうコース</button><button type="button" data-co="r">大人コース R-18</button></div>
+      <button id="cont" hidden></button>
       <button id="spin" class="go">ガチャを回す</button>
       <div class="two"><button id="goalB">お題に挑む</button><button id="perkB">お守り</button></div>
       <details id="opt"><summary>生まれる前に決めておく</summary>
@@ -36,7 +52,7 @@
   </section>
   <section id="cardR" aria-label="常連カード"></section>
   <section class="shelf">
-    <div><div class="hd"><h2>続きから</h2><button id="moveB" class="quiet">記録の引っ越し</button></div><div id="saves"></div></div>
+    <div><div class="hd"><h2>続きから</h2><button id="moveB" class="quiet">記録の引っ越し</button></div><div id="saves"></div><div id="keep"></div></div>
     <div><h2>生ききった人生</h2><div class="seg" id="rankSeg" role="group" aria-label="並べかた"></div><div id="rank"></div></div>
     <div class="full"><h2>47都道府県の地図 <small id="mapN"></small></h2><p class="sm">生ききった土地が赤く、70点以上で金色になります。押すと、その土地での人生が見られます。</p><div id="map"></div></div>
     <div class="full" id="linesB"><h2>家系</h2><div id="lines"></div></div>
@@ -48,11 +64,11 @@
 
 <main id="play" hidden>
   <header id="hud"><button id="mBack" class="quiet" aria-label="タイトルへ戻る">戻る</button><div id="face"></div><div id="who"></div><div id="age"></div><button id="mMenu" class="quiet">早送り</button><div id="life" aria-hidden="true"></div></header>
+  <div id="stats" role="group" aria-label="能力"></div>
   <div class="cols">
-    <section id="p-story" class="pane">
-      <div id="stats"></div>
-      <div id="labels"></div>
-      <div id="res"></div>
+    <section id="p-story" class="pane" role="tabpanel" aria-label="物語">
+      <div id="goal"></div>
+      <div id="res" tabindex="-1"></div>
       <div id="cards"></div>
       <div id="notice" role="status"></div>
       <form id="act">
@@ -60,13 +76,15 @@
         <div id="plan"></div>
         <div class="say"><textarea id="say" rows="1" maxlength="2000" placeholder="やりたいことを自由に書く" aria-label="やりたいこと"></textarea><button type="button" id="add" class="quiet">計画に足す</button></div>
         <div class="run"><label for="span">進める時間<select id="span"><option value="0">おまかせ</option><option value="1">1か月</option><option value="3">3か月</option><option value="6">半年</option><option value="12">1年</option><option value="36">3年</option><option value="120">10年</option></select></label><button id="run" class="go">この計画で進む</button></div>
+        <label class="tap" for="tap"><input type="checkbox" id="tap">行動を選んだら、すぐ進む</label>
       </form>
+      <div id="labels"></div>
     </section>
     <aside id="side">
-      <section id="p-people" class="pane"></section>
-      <section id="p-money" class="pane"></section>
-      <section id="p-sns" class="pane"></section>
-      <section id="p-log" class="pane"></section>
+      <section id="p-people" class="pane" role="tabpanel" aria-label="人物"></section>
+      <section id="p-money" class="pane" role="tabpanel" aria-label="お財布"></section>
+      <section id="p-sns" class="pane" role="tabpanel" aria-label="まわりの声"></section>
+      <section id="p-log" class="pane" role="tabpanel" aria-label="記録"></section>
     </aside>
   </div>
   <nav id="tabs" role="tablist" aria-label="画面"></nav>
@@ -87,6 +105,7 @@
 <script src="story/table.js"></script>
 <script src="story/era.js"></script>
 <script src="story/gate.js"></script>
+<script src="story/steps.js"></script>
 <script src="story/talk.js"></script>
 <script src="story/voice.js"></script>
 <script src="story/night.js"></script>

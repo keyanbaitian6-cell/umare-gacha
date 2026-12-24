@@ -55,7 +55,7 @@ function machine() {
   const names = PREF.map(p => p[0].replace(/[都府県]$/, '')).sort(() => Math.random() - .5); let caps = '', n = 0;
   for (let r = 4; r >= 0; r--) for (let i = 0; i < (r % 2 ? 5 : 6); i++) caps += capsule(62 + i * 61 + (r % 2 ? 30 : 0) + Math.random() * 6 - 3, 304 - r * 52 + Math.random() * 6 - 3, 33, CAPC[(n * 5 + r) % 6], names[n++ % 47], Math.random() * 50 - 25);
   const [d1, red] = grad('#f2463c', '#cf231c'), [d2, glass] = grad('#d9f3ff', '#a9dcf2');
-  return `<svg viewBox="0 0 440 610" role="img" aria-label="47都道府県の名前が入ったカプセルが詰まったガチャの機械"><defs>${d1}${d2}<clipPath id="dome"><path d="M36 336V118q0-84 184-84t184 84v218z"/></clipPath></defs>
+  return `<svg viewBox="0 0 440 610" aria-hidden="true"><defs>${d1}${d2}<clipPath id="dome"><path d="M36 336V118q0-84 184-84t184 84v218z"/></clipPath></defs>
 <ellipse cx="220" cy="594" rx="196" ry="14" opacity=".2"/><path d="M36 336V118q0-84 184-84t184 84v218z" fill="${glass}"/><g clip-path="url(#dome)"><g id="caps">${caps}</g><path d="M62 330V130q4-52 60-70q-26 40-26 90v180z" fill="#fff" opacity=".38"/><path d="M380 336V96h30v240z" opacity=".1"/></g>
 <path d="M36 336V118q0-84 184-84t184 84v218z" fill="none" stroke="#fff" stroke-width="8"/><path d="M120 50q8-38 100-38t100 38q-100-26-200 0z" fill="${red}"/><rect x="196" y="2" width="48" height="16" rx="8" fill="#ffd42e"/>
 <path d="M20 330h400l-10 238q0 22-24 22H54q-24 0-24-22z" fill="${red}"/><path d="M372 330h48l-10 238q0 22-24 22h-26z" opacity=".16"/><rect x="12" y="320" width="416" height="26" rx="13" fill="#ffd42e"/><path d="M340 320h75a13 13 0 0 1 0 26h-75z" opacity=".12"/>

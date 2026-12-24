@@ -1,7 +1,7 @@
 module.exports=async({mk,over,errs,T})=>{const ok=(c,l)=>{console.log(c?'OK  ':'NG  ',l);if(!c)errs.push('NG '+l)};
 for(const [m,th] of [['ai','dark'],['local','light']]){const p=await mk(390,844,m==='ai'?'ai':true,th);await p.click('#spin');await p.click('#bGo');await p.waitForTimeout(200);ok(await p.locator('.card').count()===1,m+'：はじまりも場面は1つ');
 for(let i=1;i<4;i++){await p.locator('#choices button').first().click();await p.click('#run');await p.waitForFunction(n=>__ug.G.sv.turn===n&&!__ug.G.busy,i);ok(await p.locator('.card').count()===1&&await p.evaluate(()=>__ug.G.sv.story.at(-1).c.length)===1,m+'：進んでも場面は1つ '+i);}
-ok((await p.textContent('#res')).includes('選んだ行動'),m+'：選んだ行動が出る');await p.waitForTimeout(400);await over(p,m);await p.screenshot({path:T+'/s_'+m+'.png'});
+ok((await p.textContent('#res b')).length>0,m+'：選んだ行動が出る');await p.waitForTimeout(400);await over(p,m);await p.screenshot({path:T+'/s_'+m+'.png'});
 if(m==='local'){await p.click('#mMenu');await p.click('#ffGo');await p.waitForSelector('[data-do=end]');ok(await p.locator('.card').count()===1,'最期も場面は1つ');await p.evaluate(()=>__ug.G.tab)}
 // 前の版のセーブ（場面3つ）
 if(m==='local')await p.evaluate(()=>{const s=JSON.parse(JSON.stringify(Object.values(__ug.store.saves)[0]));s.over=null;s.id='old1';s.story.push({a:s.age,y:2000,p:['x'],c:[['A','一','home'],['B','二','sea'],['C','三','city']]});s.ch=['い','ろ'];s.ev=null;__ug.store.saves.old1=s}),await p.click('#mBack'),await p.click('[data-open=old1]'),ok(await p.locator('.card').count()===1&&(await p.textContent('.card')).includes('三')&&(await p.textContent('#res')).includes('一'),'前の版の記録も1場面で表示');}};

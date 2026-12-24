@@ -15,7 +15,17 @@ const G = { sv: null, view: 'title', tab: 'story', plan: [], busy: null, sample:
 const wide = matchMedia('(min-width:860px)');
 
 // ---------- 保存（この端末＋ログイン中は本人だけが読める保管場所） ----------
-const LS = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } }, del(k) { try { localStorage.removeItem(k); } catch { } }, keys() { try { return Object.keys(localStorage); } catch { return []; } } };
+// 大きい保管庫（IndexedDB）：人生の記録の写しを持つ。localStorage に入りきらない古い人生は、こちらだけに残す
+const box = { db: null, q: new Map(), has: new Set(), t: 0,
+  open() { return this.p ??= new Promise(r => { try { const q = indexedDB.open('umare-gacha', 1); q.onupgradeneeded = () => q.result.createObjectStore('kv'); q.onsuccess = () => { this.db = q.result; this.db.onversionchange = () => { this.db?.close(); this.db = null; }; r(true); this.flush(); }; q.onerror = q.onblocked = () => r(false); } catch { r(false); } }); },
+  put(k, s) { if (!/^ug:(s-|a-|L-|meta$)/.test(k)) return; this.q.set(k, s); this.t ||= setTimeout(() => this.flush(), 300); },
+  flush() { clearTimeout(this.t); this.t = 0; if (!this.db || !this.q.size) return Promise.resolve(); const L = [...this.q]; this.q.clear(); return new Promise(r => { try { const tx = this.db.transaction('kv', 'readwrite'), o = tx.objectStore('kv'); for (const [k, s] of L) s == null ? o.delete(k) : o.put(s, k); tx.oncomplete = () => { for (const [k, s] of L) s == null ? this.has.delete(k) : this.has.add(k); r(); }; tx.onerror = tx.onabort = () => { this.db = null; r(); }; } catch { this.db = null; r(); } }); },
+  all() { return new Promise(r => { const m = new Map(); if (!this.db) return r(m); try { const c = this.db.transaction('kv').objectStore('kv').openCursor(); c.onsuccess = () => { const x = c.result; if (!x) return r(m); m.set(x.key, x.value); this.has.add(x.key); x.continue(); }; c.onerror = () => r(m); } catch { r(m); } }); } };
+const LS = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, del(k) { try { localStorage.removeItem(k); } catch { } box.put(k, null); }, keys() { try { return Object.keys(localStorage); } catch { return []; } },
+  // 書けたら true。いっぱいなら、保管庫に写しのある終わった人生を古い順にどかして、もう一度書く
+  set(k, v) { const s = JSON.stringify(v), w = () => { try { localStorage.setItem(k, s); return true; } catch { return false; } }; box.put(k, s); if (w()) return true;
+    const old = Object.values(store.saves).filter(x => x.over?.done && 'ug:s-' + x.id !== k).sort((a, b) => a.updated - b.updated).flatMap(x => ['ug:s-' + x.id, ...Array.from({ length: x.arc || 0 }, (_, i) => `ug:a-${x.id}-${i + 1}`)]);
+    for (const o of old) if (box.has.has(o)) try { if (localStorage.getItem(o) == null) continue; localStorage.removeItem(o); if (w()) return true; } catch { break; } return !!box.db && box.has.size > 0 && /^ug:(s-|a-|L-|meta$)/.test(k); } };
 const store = { saves: {}, arc: {}, larc: {}, meta: { ach: {}, lives: [], del: [], nick: '', own: [], gl: {}, daily: {}, col: {} }, dirty: new Set(LS.get('ug:dirty') || []), col: null, db: null, uid: null, ok: false, q: {} };
 const markDirty = (id, on) => { on ? store.dirty.add(id) : store.dirty.delete(id); LS.set('ug:dirty', [...store.dirty]); };
 function loadLocal() {
@@ -23,6 +33,15 @@ function loadLocal() {
   for (const k of LS.keys()) if (k.startsWith('ug:L-')) { const v = LS.get(k); if (v?.id) store.larc[v.id] = v; }
   mergeMeta(LS.get('ug:meta'));
 }
+// 保管庫にだけ残っている記録を足す。どちらにもあれば、新しいほうを使う
+async function loadBox() {
+  if (!await box.open()) return; for (const [k, s] of await box.all()) { let v; try { v = JSON.parse(s); } catch { continue; } const id = k.slice(5);
+    if (k === 'ug:meta') mergeMeta(v); else if (k.startsWith('ug:L-')) store.larc[v.id] ||= v; else if (store.meta.del.includes(k.startsWith('ug:a-') ? id.replace(/-\d+$/, '') : id)) box.put(k, null); else if (k.startsWith('ug:a-')) store.arc[v.id] ||= v; else if (v?.id && !(store.saves[v.id]?.updated >= v.updated) && !(G.sv?.id === v.id && G.busy)) { store.saves[v.id] = v; if (G.sv?.id === v.id) resume(v.id); } }
+  mergeMeta({}); for (const k of LS.keys()) if (!box.has.has(k)) try { box.put(k, localStorage.getItem(k)); } catch { }
+  if (G.view === 'title') drawTitle();
+}
+// 消えにくい場所としてあつかうよう、ブラウザに頼む（たずねる画面が出るブラウザでは頼まない）
+const askKeep = () => { try { if (!globalThis.claude && !/Firefox/.test(navigator.userAgent)) navigator.storage?.persist?.().catch(() => { }); } catch { } };
 const allLives = () => { const m = new Map(); for (const c of Object.values(store.larc)) for (const l of c.s) m.set(l.id, l); for (const l of store.meta.lives) m.set(l.id, l); return [...m.values()]; };
 const keepBest = (o, k, v) => { if (!(o[k] >= v)) o[k] = v; };
 function mergeMeta(m) {
@@ -55,8 +74,10 @@ function archive(sv) {
 const allTurns = sv => sv.story.flatMap(s => s.b ? arcOf(sv, s.b)?.s || [s] : [s]);
 function save(sv) {
   if (!sv) return; sv.updated = Date.now(); archive(sv);
-  store.saves[sv.id] = sv; markDirty('s-' + sv.id, true); LS.set('ug:s-' + sv.id, sv); push('s-' + sv.id);
+  store.saves[sv.id] = sv; markDirty('s-' + sv.id, true); const ok = LS.set('ug:s-' + sv.id, sv); push('s-' + sv.id); if (!ok && !store.ok) fullWarn();
 }
+// 保存できなかったことを、だまっていない
+function fullWarn() { if (store.warned) return; store.warned = true; dialog(`<h2>記録を保存できませんでした</h2><p>このブラウザの保存場所がいっぱいか、保存が止められています。このまま閉じると、いまの続きから遊べません。</p><p>「記録の引っ越し」で控えを取るか、終わった人生を消すと、また保存できます。</p><div class="row"><button class="go" id="fwGo">控えを取る</button><button class="quiet" data-close>閉じる</button></div>`); $('fwGo').onclick = moveDialog; }
 function saveMeta() { rollLives(); markDirty('meta', true); LS.set('ug:meta', store.meta); push('meta'); }
 function removeSave(id) { for (let n = store.saves[id]?.arc || 0; n > 0; n--) { const a = `a-${id}-${n}`; delete store.arc[a]; LS.del('ug:' + a); markDirty(a, false); if (store.ok) store.col.doc(a).delete().catch(() => { }); } delete store.saves[id]; LS.del('ug:s-' + id); markDirty('s-' + id, false); store.meta.del = [...store.meta.del, id].slice(-400); saveMeta(); if (store.ok) store.col.doc('s-' + id).delete().catch(() => { }); }
 async function connectCloud() {
@@ -90,6 +111,8 @@ function dailyBirth() { const d = dayKey(); rng = seeded(hash('umare' + d)); try
 // ---------- 抽選 ----------
 const draw1 = (list, i) => { let r = rng() * list.reduce((a, x) => a + x[i], 0); for (const x of list) if ((r -= x[i]) < 0) return x; return list[0]; };
 const given = (year, sex) => { const g = GIVEN.find(g => year <= g[0]); return pick((sex === '女' ? g[2] : g[1]).split(' ')); };
+// 同じ人生のなかで、同じ姓名の人を2人つくらない（名前で人を見分けているため）
+const freshName = (used, sn, b, x) => { let n, i = 0; do n = `${sn} ${given(b, x)}`; while (used.includes(n) && ++i < 30); return n; }, namesOf = (sv, d) => [`${sv.sn} ${sv.gn}`, ...sv.pp.map(p => p.n), ...(d?.people || []).map(p => p.n)];
 const yearOf = (sv, age = sv.age) => sv.by + Math.floor((sv.bm - 1 + age) / 12), yrs = sv => Math.floor(sv.age / 12);
 function birth(opt = {}) {
   const F = opt.force || {}, perk = k => !opt.plain && equipped(k);
@@ -101,7 +124,7 @@ function birth(opt = {}) {
   const tal = t2 ? [t1, t2] : [t1], sn = F.sn || pick(SURNAME), st = { h: 45 + rnd(16), p: 48 + rnd(14), i: 42 + rnd(16), c: 42 + rnd(16), s: 8 + rnd(10) }, fl = {};
   for (const t of tal) for (const k in t[3]) st[k] += t[3][k];
   if (perk('study')) st.i += 10; if (perk('charm')) st.c += 10; if (perk('health')) { st.h += 10; fl.long = 1; } if (perk('guard')) { st.s -= 8; fl.safe = 1; } if (perk('past')) { st.i += 3; st.c += 3; } for (const k in st) st[k] = clamp(st[k], 0, 100);
-  const pp = [], add = (r, b, x, a, n) => pp.push({ n: n || `${sn} ${given(b, x)}`, r, b, x, a, m: '', d: 0, fm: 1 });
+  const gn = cut(opt.name || given(by, sex), 8), pp = [], add = (r, b, x, a, n) => pp.push({ n: n || freshName([`${sn} ${gn}`, ...pp.map(p => p.n)], sn, b, x), r, b, x, a, m: '', d: 0, fm: 1 });
   const ma = by - 22 - rnd(15), fa = ma - rnd(6);
   if (f[0] !== '父とふたり' && !/祖父母に|施設/.test(f[0])) add('母', ma, '女', 72 + rnd(18)); if (f[0] !== '母とふたり' && !/祖父母に|施設/.test(f[0])) add('父', fa, '男', 62 + rnd(24));
   if (/祖父母/.test(f[0])) { add('祖母', by - 52 - rnd(12), '女', 74 + rnd(16)); add('祖父', by - 54 - rnd(12), '男', 66 + rnd(18)); }
@@ -110,7 +133,7 @@ function birth(opt = {}) {
   if (sb[0] === '上の子') sib(2 + rnd(3)); if (sb[0] === '末っ子') { sib(-2 - rnd(3)); if (rng() < .3) sib(-6 - rnd(3)); } if (sb[0].includes('真ん中')) { sib(-2 - rnd(3)); sib(2 + rnd(3)); } if (sb[0].includes('ふたご')) sib(0, true);
   const est = { ゆとり: 3e6, 裕福: 2.5e7, 大富豪: 1.6e8 }[w[0]] || 0, folks = pp.filter(p => /^(母|父|祖母|祖父)$/.test(p.r)), heirs = 1 + pp.filter(p => /姉|兄|妹|弟|ふたご/.test(p.r)).length; if (est) for (const p of folks) p.est = Math.round(est / folks.length / heirs / 1e4) * 1e4;
   const id = Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), last = perk('past') && allLives().sort((a, b) => b.at - a.at)[0];
-  const sv = { v: 1, id, ln: id, gen: 1, created: Date.now(), updated: 0, turn: 0, sn, gn: cut(opt.name || given(by, sex), 8), sex, by, bm, pref: pr[0], town: pr[2], wealth: w[0], house: w[3], fam: f[0], sib: sb[0], tal: tal.map(t => t[0]), star: clamp(1 + Math.max(w[2], ...tal.map(t => t[2])) + (w[2] >= 2 && tal.some(t => t[2] >= 2) ? 1 : 0), 1, 5), odds: Math.max(1, Math.round(1 / (p1 * p2 * p3 * p4 * p5 * p6))), age: 0, st, lb: { belong: '自宅で育つ', home: '実家', love: '' }, pp, yen: 0, tx: [], bag: [], sns: [], story: [], mem: '', ch: [], ev: null, done: [], ach: [], jobs: [], fl, chat: {}, talk: [], posted: [], cg: {}, hs: [0, 0], dl: {}, over: null, roll: null };
+  const sv = { v: 1, id, ln: id, gen: 1, created: Date.now(), updated: 0, turn: 0, sn, gn, sex, by, bm, pref: pr[0], town: pr[2], wealth: w[0], house: w[3], fam: f[0], sib: sb[0], tal: tal.map(t => t[0]), star: clamp(1 + Math.max(w[2], ...tal.map(t => t[2])) + (w[2] >= 2 && tal.some(t => t[2] >= 2) ? 1 : 0), 1, 5), odds: Math.max(1, Math.round(1 / (p1 * p2 * p3 * p4 * p5 * p6))), age: 0, st, lb: { belong: '自宅で育つ', home: '実家', love: '' }, pp, yen: 0, tx: [], bag: [], sns: [], story: [], mem: '', ch: [], ev: null, done: [], ach: [], jobs: [], fl, chat: {}, talk: [], posted: [], cg: {}, hs: [0, 0], dl: {}, over: null, roll: null };
   if (perk('coin')) { sv.yen = 100000; sv.tx.push([0, '十円玉の山', 100000]); }
   if (last) sv.past = `${last.n}として${last.pr}に生まれ、${last.a}歳まで生きた「${last.t}」${last.jb?.length ? `（仕事は${last.jb.join('・')}）` : ''}`;
   if (opt.goal) { sv.goal = opt.goal; goalOf(sv).set?.(sv); }
@@ -118,7 +141,7 @@ function birth(opt = {}) {
 }
 // 子の人生へ：親だった主人公は、同じ寿命と人柄のまま、家族として登場する
 function heir(par, kid) {
-  const y = par.yen, w = WEALTH[y >= 1e8 ? 5 : y >= 3e7 ? 4 : y >= 1e7 ? 3 : y >= 0 ? 2 : 1][0], parts = kid.n.split(/[ 　]+/), mate = mateOf(par), gn = parts.length > 1 ? parts.at(-1) : kid.n.startsWith(par.sn) && kid.n.length > par.sn.length ? kid.n.slice(par.sn.length) : kid.n;
+  const y = par.yen, w = WEALTH[y >= 1e8 ? 5 : y >= 3e7 ? 4 : y >= 1e7 ? 3 : y >= 0 ? 2 : 1][0], parts = kid.n.split(/[ 　]+/), mate = (kid.pa && par.pp.find(p => p.n === kid.pa)) || par.pp.find(p => /^(配偶者|夫|妻)/.test(p.r) && !(p.d && p.d <= kid.b)) || mateOf(par), gn = parts.length > 1 ? parts.at(-1) : kid.n.startsWith(par.sn) && kid.n.length > par.sn.length ? kid.n.slice(par.sn.length) : kid.n;
   const sv = birth({ name: gn, sex: kid.x || (/娘|女/.test(kid.r) ? '女' : '男'), force: { by: kid.b, sn: parts.length > 1 ? parts[0] : par.sn, w, f: '両親と暮らす', tal: pick(par.tal), pref: Math.random() < .65 ? par.pref : '' } });
   const sis = kidsOf(par).filter(p => p !== kid), role = (x, f, m) => x === '女' ? f : m, name = `${par.sn} ${par.gn}`;
   sv.gen = (par.gen || 1) + 1; sv.ln = par.ln || par.id; sv.pa = par.id; sv.fam = mate && !(mate.d && mate.d <= kid.b) ? '両親と暮らす' : role(par.sex, '母とふたり', '父とふたり'); sv.sib = sis.length ? `${sis.length + 1}人きょうだい` : 'ひとりっ子';
@@ -131,7 +154,7 @@ function heir(par, kid) {
 const oddsText = n => n >= 1e8 ? `${(n / 1e8).toFixed(1)}億分の1` : n >= 1e4 ? `${Math.round(n / 1e4).toLocaleString()}万分の1` : `${n.toLocaleString()}分の1`;
 
 // ---------- 時間と寿命 ----------
-const deathRate = (age, health, fl = {}) => age < 18 ? 0 : Math.min(.75, .00003 * Math.exp(.0936 * age) * Math.exp((60 - health) / 45)) * (fl.long ? .72 : 1) * (fl.safe && age < 60 ? .2 : 1);
+const deathRate = (age, health, fl = {}) => age < 18 ? 0 : Math.min(.75, .000026 * Math.exp(.0936 * age) * Math.exp((60 - health) / 32)) * (fl.long ? .72 : 1) * (fl.safe && age < 60 ? .2 : 1);
 const autoSpan = a => a < 6 ? 24 : a < 22 ? 12 : a < 60 ? 24 : 36;
 const CAUSE = a => a >= 82 ? pick(['老衰', '肺炎', '心臓の衰え']) : a >= 45 ? pick(['がん', '心臓の病気', '脳の病気']) : pick(['急な病気', '事故']);
 function rollTime(sv, span, toEnd) {
@@ -176,48 +199,56 @@ function leadOf(sv, X) {
 // 古い版の記録にある番号を、いまの形に直す
 function oldNumbers(sv) { if (sv.done.some(x => typeof x === 'number')) sv.done = sv.done.map(x => typeof x === 'number' ? 'd' + x : x); if (typeof sv.ev === 'number') { const e = TALES.find(e => e.k === 'd' + sv.ev); sv.ev = e ? castEvent(e, sv, castOf(sv))[0] : null; } }
 function nextEvent(sv) {
-  const fl = sv.fl; oldNumbers(sv); if (!fl.wed && mateOf(sv)) { fl.wed = 1; fl.lov ||= mateOf(sv).n; } if (fl.job && fl.ja == null) fl.ja = Math.max(18, Math.min(yrs(sv), 22)); const X = castOf(sv), lead = leadOf(sv, X), e = drawEvent(sv, X);
+  const fl = sv.fl; oldNumbers(sv); pairUp(sv); if (fl.job && fl.ja == null) fl.ja = Math.max(18, Math.min(yrs(sv), 22)); const X = castOf(sv), lead = leadOf(sv, X), e = drawEvent(sv, X);
   if (!e) { const q = pick(SAY.quiet), f = filler({}, sv, X, pick, () => newFriend(sv)); sv.ev = null; sv.ch = [...SAY.quietCh].sort(() => Math.random() - .5).slice(0, 3); return [q[0], f(q[1]), q[2], lead]; }
   const [o, b] = castEvent(e, sv, X); sv.ev = o; sv.done.push(e.k); const tp = sv.tp ??= {}; if (e.ms && e.ms !== '結婚') tp['節' + e.ms] = 1; if (e.g) tp[e.g] = (tp[e.g] || 0) + 1;
   const sn = store.meta.sn ??= {}; sn[e.k] = (sn[e.k] || 0) + 1; sv.ch = o.ch.map(c => c[0]); return [o.t, b, o.sc, lead];
 }
+// 結婚・交際の印を、いま生きている相手に合わせる（死別のあとも「結婚している」のままにしない）
+function pairUp(sv) {
+  const fl = sv.fl, m = castOf(sv).相, wife = m && /^(配偶者|夫|妻)/.test(m.r); if (wife) { fl.wed = 1; fl.lov = m.n; m.fm = 1; return; } if (m) { fl.wed = 0; return; }
+  if (fl.wed || fl.lov) { const late = sv.pp.some(p => p.d && (p.n === fl.lov || /^(配偶者|夫|妻)/.test(p.r))); fl.wed = 0; fl.lov = ''; sv.lb.love = late ? '死別' : ''; if (late) fl.wid = 1; if (sv.lb.home === 'ふたりの部屋') sv.lb.home = ''; }
+}
 const newFriend = (sv, love) => { const x = love ? (sv.sex === '女' ? '男' : '女') : pick(['女', '男']), b = sv.by - 2 + rnd(5); let n; do n = `${pick(SURNAME)} ${given(b, x)}`; while (sv.pp.some(p => p.n === n)); return { n, r: love ? '恋人' : '友人', age: yearOf(sv) - b, x, aff: love ? 25 : 8 + rnd(12), m: '' }; };
 const course = () => LS.get('ug:adult') && LS.get('ug:course') === 'r' ? 'r' : 'n';
 const HINT = { 体: '体力', 知: '知力', 魅: '魅力', 幸: '幸福', 運: '運' };
-const odds = (sv, q) => q === '運' ? (sv.tal.includes('とんでもない強運') ? .8 : .5) : clamp(.15 + sv.st[CK[q]] / 125, .1, .92);
+// 成否のある行動：能力が高いほどうまくいく。むずかしさは行動ごとに決まっている
+const odds = (sv, q, key = '') => clamp((q === '運' ? (sv.tal.includes('とんでもない強運') ? .8 : .5) : .16 + sv.st[CK[q]] / 125) + [-.15, -.07, 0, .06, .12][hash(key) % 5], .08, .95);
+const chance = o => o >= .78 ? '見込みは高い' : o >= .6 ? '見込みはある' : o >= .42 ? '五分五分' : '見込みはうすい';
 function turnLocal(sv, plan, roll) {
-  oldNumbers(sv); const cards = [], d = blank(), a0 = yrs(sv), a1 = Math.floor((sv.age + roll.m) / 12), f = sv.fl, e = sv.ev; let used = false, extra = '';
+  oldNumbers(sv); const cards = [], d = blank(), a0 = yrs(sv), a1 = Math.floor((sv.age + roll.m) / 12), f = sv.fl, e = sv.ev; let used = false;
   const X = castOf(sv, sv.age + roll.m, roll.lost.map(l => l[0])), fill = filler({}, sv, X, pick, () => newFriend(sv)), nameLine = (k, n) => pick(SAY[k]).replace('{n}', n);
   const fx = (o, name, ev, txt = '') => { let add = ''; for (const k of 'hpics') if (o[k]) d.st[k] = (d.st[k] || 0) + o[k]; if (o.m) d.money.push([name, o.m]); if (o.a) d.ach.push(o.a); if (o.t) d.add.push(o.t);
     for (const [n, v] of o.A || []) if (!roll.lost.some(l => l[0] === n)) d.people.push({ n, aff: v });
-    if (o.f) { const told = ev?.nw?.r === '友人', p = told ? ev.nw : newFriend(sv); if (o.n) { p.age = o.n[0]; p.r = o.n[1]; if (p.r === '子') { p.r = p.x === '女' ? '娘' : '息子'; p.fm = 1; } if (!told) p.n = p.n.split(' ')[0] + ' ' + given(X.y - p.age, p.x); } d.people.push(p); if (!told) add += nameLine('friend', p.n); }
+    if (o.f) { const told = ev?.nw?.r === '友人', p = told ? ev.nw : newFriend(sv); if (o.n) { p.age = o.n[0]; p.r = o.n[1]; if (p.r === '子') { p.r = p.x === '女' ? '娘' : '息子'; p.fm = 1; } if (!told) p.n = freshName(namesOf(sv, d), p.n.split(' ')[0], X.y - p.age, p.x); } d.people.push(p); if (!told) add += nameLine('friend', p.n); }
     if (o.l === 1) { const p = ev?.nw?.r === '恋人' ? ev.nw : newFriend(sv, true); d.people.push(p); f.lov = p.n; d.lb.love = p.n.split(' ')[1] + 'と交際中'; if (!ev?.nw) add += nameLine('mate', p.n); }
-    if (o.l === 2) { f.wed = 1; d.lb.love = '結婚している'; d.lb.home = 'ふたりの部屋'; d.people.push({ n: f.lov, r: '配偶者', aff: 15 }); } if (o.l === -1) { d.people.push({ n: f.lov, r: '昔の恋人', aff: -25 }); f.lov = ''; d.lb.love = ''; }
-    if (o.k) { f.kids = (f.kids || 0) + 1; const x = pick(['女', '男']), g = given(yearOf(sv, sv.age + roll.m), x); d.people.push({ n: `${sv.sn} ${g}`, r: x === '女' ? '娘' : '息子', age: 0, x, aff: 40, fm: 1 }); add += nameLine('child', g); }
+    if (o.l === 2) { f.wed = 1; d.lb.love = '結婚している'; d.lb.home = 'ふたりの部屋'; d.people.push({ n: f.lov, r: '配偶者', aff: 15 }); } if (o.l === -1 && f.lov) { d.people.push({ n: f.lov, r: f.wed ? '元の配偶者' : '昔の恋人', aff: -25 }); if (f.wed) d.lb.home = 'ひとり暮らし'; f.lov = ''; f.wed = 0; d.lb.love = ''; }
+    if (o.k) { f.kids = (f.kids || 0) + 1; const x = pick(['女', '男']), g = freshName(namesOf(sv, d), sv.sn, yearOf(sv, sv.age + roll.m), x).split(' ').pop(); d.people.push({ n: `${sv.sn} ${g}`, r: x === '女' ? '娘' : '息子', age: 0, x, aff: 40, fm: 1, pa: X.相?.n }); add += nameLine('child', g); }
     if (o.u) { f.u = o.u; f.grad = 1; } if (o.J) { setJob(sv, d, JOBS.find(j => j[0] === o.J) || [o.J, 10], a1); f.u ||= 'work'; } else if (o.j === 2) setJob(sv, d, JOBS.find(j => j[1] === 22), a1); else if (o.j) jobFor(sv, d, a1); if (o.r) { f.ret = 1; if (o.m < 0) d.jobs.push('店主・商売'); }
     for (const k of o.x || []) (sv.th ??= {})[k] = { a: a1, ...(TH_WHO.has(k) && (ev?.w || o.w) ? { n: ev?.w || o.w } : {}) }; for (const k of o.y || []) if (sv.th) delete sv.th[k]; if (o.x && ev?.nw && !d.people.includes(ev.nw)) d.people.push(ev.nw);
     return add && txt ? txt + add : txt; };
   // 自由入力での人生の節目
   const lifeStep = t => { const q = `「${cut(t, 40)}」。`, win = Math.random() * 100 < 40 + sv.st.c / 3, say = (h, a, sc, o, m) => cards.push([h, q + fx(o, m || cut(t, 14), null, fill(pick(a))), sc]);
-    if (/結婚|プロポーズ|籍を/.test(t) && f.lov && !f.wed && a1 >= 18) { say('ふたつの湯のみ', ['返事は、台所のほうから聞こえた。棚に湯のみがふたつ並んだ。', '「うん」が、思ったより早くて、用意した言葉が半分余った。', '役所の窓口の人が、いちばん先に「おめでとう」を言ってくれた。'], 'shrine', { l: 2, p: 12, m: -600000 }, '結婚の費用'); return true; }
-    if (/恋人|告白|出会い|婚活|お見合い|好きな人/.test(t) && !f.lov && a1 >= 16) { win ? say('待ち合わせ', ['約束の時間より、ふたりとも早く着いていた。', '返事のかわりに、相手は傘を半分こちらに傾けた。', '三回目に会った日、別れぎわの「また」が、少し長かった。'], 'city', { l: 1, p: 8, a: 'love' }) : say('ひとりの帰り道', ['返事は「ごめんね」だった。コンビニの灯りがやけに明るい。', '言葉はちゃんと届いた。届いたうえで、ちがう答えだった。', '帰り道を二駅ぶん歩いた。靴ずれのほうが痛い、と思うことにした。'], 'night', { p: -4, c: 3 }); return true; }
-    if (/子ども|子供|赤ちゃん|里親|養子/.test(t) && f.wed && a1 >= 20 && a0 <= (/里親|養子/.test(t) ? 62 : 46) && kidsOf(sv).length < 8) { say('新しい足音', ['小さな靴が、玄関に一足ふえた。', '家の音が、一人ぶん、にぎやかになった。', '小さな手が、指を一本、しっかりにぎった。'], 'home', { k: 1, p: 11, s: 3 }); return true; }
-    if (/投資|株|資産運用/.test(t) && a1 >= 18 && sv.yen >= 100000) { const up = Math.random() < .55, v = Math.round(sv.yen * (up ? .4 : -.28) / 1000) * 1000; up ? say('右肩あがり', ['新聞の細かい数字を、毎朝指で追った。読みは当たった。', '売るのが怖くて、待った。待ったのが、たまたま正解だった。'], 'office', { m: v, i: 3, s: 2 }, '投資の結果') : say('赤い数字', ['朝いちばんの画面を、しばらく見つめていた。', '「長い目で見れば」と、だれかが言った。目は、もう十分に長い。'], 'night', { m: v, i: 3, s: 7 }, '投資の結果'); return true; }
+    if (WISH.wed(t) && f.lov && X.相 && !f.wed && a1 >= 18) { say('ふたつの湯のみ', ['返事は、台所のほうから聞こえた。棚に湯のみがふたつ並んだ。', '「うん」が、思ったより早くて、用意した言葉が半分余った。', '役所の窓口の人が、いちばん先に「おめでとう」を言ってくれた。'], 'shrine', { l: 2, p: 12, m: -600000 }, '結婚の費用'); return true; }
+    if (WISH.part(t) && f.lov && X.相 && a1 >= 16) { f.wed ? say('ふたつの鍵', ['話しあいは、三晩つづいた。最後の夜、{相}が「長いこと、ありがとう」と言った。鍵がひとつ、机に残った。', '判を押す音が、二回した。{相}と、駅までは一緒に歩いた。', '食器を分けた。{相}は、欠けたほうの皿を選んだ。「これが好きだったから」。'], 'home', { l: -1, p: -9, s: 8, m: -300000 }, '別々に暮らす費用') : say('改札の前で', ['言葉をさがしているうちに、電車が三本出た。{相}が先に「元気でね」と言った。', '返すはずの本を、返しそびれた。{相}の字の書きこみが、そのまま残っている。', '「うん、わかってた」。{相}の声は、思ったより落ちついていた。'], 'station', { l: -1, p: -7, s: 5 }); return true; }
+    if (WISH.love(t) && !f.lov && a1 >= 16) { win ? say('待ち合わせ', ['約束の時間より、ふたりとも早く着いていた。', '返事のかわりに、相手は傘を半分こちらに傾けた。', '三回目に会った日、別れぎわの「また」が、少し長かった。'], 'city', { l: 1, p: 8, a: 'love' }) : say('ひとりの帰り道', ['返事は「ごめんね」だった。コンビニの灯りがやけに明るい。', '言葉はちゃんと届いた。届いたうえで、ちがう答えだった。', '帰り道を二駅ぶん歩いた。靴ずれのほうが痛い、と思うことにした。'], 'night', { p: -4, c: 3 }); return true; }
+    if (WISH.kid(t) && f.wed && X.相 && a1 >= 20 && a0 <= (/里親|養子/.test(t) ? 62 : 46) && kidsOf(sv).length < 8) { say('新しい足音', ['小さな靴が、玄関に一足ふえた。', '家の音が、一人ぶん、にぎやかになった。', '小さな手が、指を一本、しっかりにぎった。'], 'home', { k: 1, p: 11, s: 3 }); return true; }
+    if (WISH.fund(t) && a1 >= 18 && sv.yen >= 100000) { const up = Math.random() < .55, v = Math.round(sv.yen * (up ? .4 : -.28) / 1000) * 1000; up ? say('右肩あがり', ['新聞の細かい数字を、毎朝指で追った。読みは当たった。', '売るのが怖くて、待った。待ったのが、たまたま正解だった。'], 'office', { m: v, i: 3, s: 2 }, '投資の結果') : say('赤い数字', ['朝いちばんの画面を、しばらく見つめていた。', '「長い目で見れば」と、だれかが言った。目は、もう十分に長い。'], 'night', { m: v, i: 3, s: 7 }, '投資の結果'); return true; }
     return false; };
   const tail = () => { if (Math.random() > .42) return ''; const L = Object.entries(d.st).filter(([k, v]) => Math.abs(v) >= 3 && TAILS[k + (v > 0 ? '+' : '-')]); return L.length ? fill(pick(TAILS[(([k, v]) => k + (v > 0 ? '+' : '-'))(pick(L))])) : ''; };
   for (const t of plan) { const c = e && !used && e.ch.find(c => c[0] === t);
-    if (c) { used = true; const ok = !c[3] || Math.random() < odds(sv, c[3]), txt = fx(ok ? c[2] : c[5], cut(e.t, 14), e, ok ? c[1] : c[4]), tl = tail(); cards.push([e.t + '、その後', txt + (tl ? '\n' + tl : ''), e.sc]); continue; }
+    if (c) { used = true; const ok = !c[3] || Math.random() < odds(sv, c[3], e.k + e.ch.indexOf(c)), txt = fx(ok ? c[2] : c[5], cut(e.t, 14), e, ok ? c[1] : c[4]), tl = tail(); cards.push([e.t + '、その後', txt + (tl ? '\n' + tl : ''), e.sc]); continue; }
     if (lifeStep(t)) continue;
-    const q = `「${cut(t, 40)}」。`, jb = a1 >= 18 && !f.ret && /なる|なりた|働|就|転職|目指|始め|開|つくる|作る|専業/.test(t) && JOBS.find(j => new RegExp(j[3]).test(t));
+    const q = `「${cut(t, 40)}」。`, jb = a1 >= 18 && !f.ret && WISH.job(t) && JOBS.find(j => new RegExp(j[3]).test(t));
     if (jb) { const ok = sv.st.i >= jb[2] - 8; if (ok) { setJob(sv, d, jb, a1); d.ach.push('job'); f.u ||= 'work'; } cards.push(ok ? ['新しい名札', q + pick([`門をたたいた先で、名前を呼ばれた。きょうから、${jb[0]}としての毎日が始まる。`, `名札に「${jb[0]}」の字。まだ、少し他人のようだ。`, `最初の一日は、あいさつと、道順と、道具の名前で終わった。${jb[0]}の一日目だ。`]), 'office'] : ['届かなかった通知', q + pick(['試験を受けた。結果は薄い封筒だった。もう少し学べば、手が届きそうだ。', '門は開かなかったが、「来年も来なさい」と書いた紙をもらった。', '最後の問題で手が止まった。止まった場所は、はっきり覚えている。']), 'station']); fx(ok ? { p: 7, s: 3 } : { i: 5, s: 4 }, cut(t, 14)); continue; }
-    const A = [...ACTS.filter(x => x.ad && sv.co === 'r' && a0 >= x.lo && (x.need !== '相' || (X.相 && grown(X.相, X)))), ...ACTS.filter(x => !x.ad)].find(x => x.k.test(t) && !(x.by === '幸' && /辞|退職|引退|リタイア/.test(t) && (!f.job || f.ret))), r = Math.random() * 100, s = A?.by === '運' ? (sv.tal.includes('とんでもない強運') ? 95 : 50) : A ? sv.st[CK[A.by]] : (sv.st.i + sv.st.c) / 2, lv = r < 12 + s * .55 ? 0 : r < 62 + s * .33 ? 1 : 2;
+    const A = [...ACTS.filter(x => x.ad && sv.co === 'r' && !KINW.test(t) && a0 >= x.lo && (x.need !== '相' || (X.相 && grown(X.相, X)))), ...ACTS.filter(x => !x.ad && (x.need !== '相' || (X.相 && a1 >= x.lo)))].find(x => x.k.test(t) && !(x.by === '幸' && /辞|退職|引退|リタイア/.test(t) && (!f.job || f.ret))), r = Math.random() * 100, s = A?.by === '運' ? (sv.tal.includes('とんでもない強運') ? 95 : 50) : A ? sv.st[CK[A.by]] : (sv.st.i + sv.st.c) / 2, lv = r < 12 + s * .55 ? 0 : r < 62 + s * .33 ? 1 : 2;
     if (A && a1 < A.lo) { cards.push(['まだ早い', q + pick(SAY.late), 'home']); fx({ p: 1, i: 2 }); continue; }
     const [L, o] = (A ? A.r : ANY)[lv], oo = { ...o }; if (oo.A) oo.A = oo.A.flatMap(([w, n]) => [X.母, X.父, X.相, ...X.子, ...X.友.slice(0, 2)].filter(Boolean).sort(() => Math.random() - .5).slice(0, 3).map(p => [p.n, n])); if (oo.j && f.job && f.ret) delete oo.j;
     const txt = fx(oo, cut(t, 14), null, fill(pick(L))), tl = tail(); cards.push([['手ごたえ', 'ひと区切り', '思うようには'][lv], q + txt + (tl ? '\n' + tl : ''), A ? A.sc : pick(['home', 'city', 'station', 'nature'])]); }
   if (!plan.length) { cards.push(['いつもの日々', e && Math.random() < .6 ? pick(SAY.unchosen).replace('{t}', e.t) : fill(pick(SAY.idle)), pick(['home', 'station', 'nature'])]); d.st.s = -3; }
   // 長く進めたときは、その間の出来事も短く残す
   const n = Math.min(9, Math.floor(roll.m / (roll.key === 'end' ? 84 : 60))), gone = new Set(roll.lost.map(l => l[0])); let lines2 = [];
-  for (let i = 1; i <= n; i++) { const m = sv.age + Math.floor(roll.m * i / (n + 1)), Y = castOf(sv, m, roll.lost.filter(l => l[1] <= yearOf(sv, m)).map(l => l[0])), P = TALES.filter(x => !x.ms && !x.step && !x.ret && !x.th && x.ch.every(c => !c[2].x && !c[2].j && !c[2].f) && fits(x, sv, Y)); if (!P.length) continue; const x = draw(P, x => x.w / (1 + 2 * seenN(x.k)) ** 3), [o] = castEvent(x, sv, Y), c = pick(o.ch), ok = !c[3] || Math.random() < odds(sv, c[3]), g = ok ? c[2] : c[5]; sv.done.push(x.k); const sn = store.meta.sn ??= {}; sn[x.k] = (sn[x.k] || 0) + 1;
+  for (let i = 1; i <= n; i++) { const m = sv.age + Math.floor(roll.m * i / (n + 1)), Y = castOf(sv, m, roll.lost.filter(l => l[1] <= yearOf(sv, m)).map(l => l[0])), P = TALES.filter(x => !x.ms && !x.step && !x.ret && !x.th && x.ch.every(c => !c[2].x && !c[2].j && !c[2].f) && fits(x, sv, Y)); if (!P.length) continue; const x = draw(P, x => x.w / (1 + 2 * seenN(x.k)) ** 3), [o] = castEvent(x, sv, Y), c = pick(o.ch), ok = !c[3] || Math.random() < odds(sv, c[3], x.k + o.ch.indexOf(c)), g = ok ? c[2] : c[5]; sv.done.push(x.k); const sn = store.meta.sn ??= {}; sn[x.k] = (sn[x.k] || 0) + 1;
     fx({ ...Object.fromEntries('hpics'.split('').map(k => [k, Math.round((g[k] || 0) / 3)])), m: g.m, t: g.t, A: (g.A || []).filter(q => !gone.has(q[0])), a: g.a }, cut(o.t, 14)); lines2.push(`${Y.a}歳、「${o.t}」。${ok ? c[1] : c[4]}`); }
   if (lines2.length) cards.push(['駆け足の年月', lines2.join('\n'), 'station']);
   const talk = roll.lost.map(([n, y]) => { const p = sv.pp.find(p => p.n === n); d.st.p = (d.st.p || 0) - 6; return `${y}年、${p.r}の${n.split(' ').pop()}が${y - p.b}歳で亡くなった。`; }); if (talk.length) cards.push(['別れ', talk.join('') + fill(pick(SAY.bye)), 'shrine']);
@@ -230,14 +261,24 @@ function turnLocal(sv, plan, roll) {
   d.lb.belong = a1 < 18 ? school(a1) : f.ret ? '引退' : f.job && a1 >= start ? f.job : f.u === 'univ' && a1 < 23 ? '大学生' : f.u === 'voc' && a1 < 21 ? '専門学校生' : '進路を考え中'; if (a1 >= 18 && sv.lb.home === '実家' && !d.lb.home && Math.random() < .6) d.lb.home = 'ひとり暮らし';
   // 町の声
   const fr = alive(sv).filter(p => yearOf(sv) - p.b > 9 && !gone.has(p.n)); if (a1 > 5) for (let i = Math.random() < .35 ? 2 : 1; i > 0; i--) { const p = fr.length ? pick(fr) : null, pa = p ? X.y - p.b : 45, old = new Set(sv.sns.slice(0, 40).map(s => s.t)), L = POSTS.filter(q => X.y >= q[0][0] && X.y <= q[0][1] && pa >= q[1][0] && pa <= q[1][1]).map(q => filler({}, sv, X, pick, () => newFriend(sv))(q[2])).filter(t => !old.has(t)); if (L.length) d.sns.push([p ? p.n : 'ご近所さん', pick(L), rnd(60)]); }
-  for (const p of kidsOf(sv)) { const ka = X.y - p.b; if (!p.d && !gone.has(p.n) && ka >= 27 && ka <= 45 && Math.random() < .25 * roll.m / 24 && sv.pp.filter(q => /^孫/.test(q.r)).length < 6) { const x = pick(['女', '男']), g = given(X.y, x); d.people.push({ n: `${sv.sn} ${g}`, r: '孫', age: 0, x, aff: 35, fm: 1 }); d.st.p = (d.st.p || 0) + 4; cards.push(['孫', pick(SAY.grand).replace('{p}', p.n.split(' ').pop()).replace('{n}', g), 'home']); } }
+  for (const p of kidsOf(sv)) { const ka = X.y - p.b; if (!p.d && !gone.has(p.n) && ka >= 27 && ka <= 45 && Math.random() < .25 * roll.m / 24 && sv.pp.filter(q => /^孫/.test(q.r)).length < 6) { const x = pick(['女', '男']), g = freshName(namesOf(sv, d), sv.sn, X.y, x).split(' ').pop(); d.people.push({ n: `${sv.sn} ${g}`, r: '孫', age: 0, x, aff: 35, fm: 1 }); d.st.p = (d.st.p || 0) + 4; cards.push(['孫', pick(SAY.grand).replace('{p}', p.n.split(' ').pop()).replace('{n}', g), 'home']); } }
   if (roll.die) cards.push(['最後の日', `${yearOf(sv, sv.age + roll.m)}年、${a1}歳。${roll.cause}だった。${pick(SAY.last)}`, 'night']);
   return { cards, d, local: true };
 }
+// 家族や子どものことを書いた文には、大人コースの反応を使わない
+const KINW = /子ども|子供|こども|娘|息子|孫|赤ちゃん|赤ん坊|母|父|祖|おじい|おばあ|兄|姉|弟|妹|生徒|学生/;
+// 自由に書いた言葉が、人生の節目を望んでいるか（「友人の結婚式に出る」「子どもと遊ぶ」「料理を作る」は、節目ではない）
+const WISH = {
+  wed: t => /プロポーズ|求婚|婚約|入籍|籍を入れ|結婚(?:する|したい|しよう|しません|して|を(?:申|決|き[めま]|約束|せま))|家庭を(?:持|築)|一緒に(?:暮らそう|なろう)|^(?:再)?結婚$/.test(t) && !/式に|(?:友人|友だち|友達|兄|姉|弟|妹|息子|娘|子ども|子供|孫|母|父|親|先輩|後輩|同僚)(?:の|が|は|も|たち|夫婦)[^。、]{0,6}結婚|しない|断/.test(t),
+  part: t => /離婚|別居|別れ(?:る|よう|たい|話|を(?:切|告|決|伝))|わかれ(?:る|よう|たい)|破局/.test(t) && !/友|駅|町|子ども|言葉|避け|防|しない|たくない/.test(t),
+  love: t => /恋人(?:を|が|に)?(?:つく|作|ほし|欲し|さが|探|見つ|でき|なっ)|^恋人$|告白|出会い(?:を|の場|に行|が)|婚活|お見合い|合コン|ナンパ|好きな人(?:に|を誘|と)|恋(?:を|に)(?:す|し|落)|片思い/.test(t) && !/断|やめ|あきらめ|諦め|忘れ|いらない|つくらない|作らない|しない|罪/.test(t),
+  kid: t => /(?:子ども|子供|赤ちゃん|赤ん坊)(?:を|が|も)?(?:もう一?人)?(?:ほし|欲し|つく|作|授か|産|生[みむもま]|うむ|迎え|むかえ|持ちたい|もうけ)|子を(?:産|授か|うむ|生む|もうけ)|妊活|不妊治療|妊娠|出産|里親|養子|[二三四]人目(?:を|が|も)/.test(t) && !/(?:迎え|むかえ)に|食堂|部屋|服|おもちゃ|頃|ころ|友|姉|妹|兄|弟|絵本|娘の|息子の|お祝い|しない|つくらない/.test(t),
+  fund: t => /^(?:投資|株|資産運用)$|(?:投資|株|資産運用|投信|信託|外貨|仮想通貨)(?:を|に|で|へ)?[^。、]{0,6}(?:する|し(?:て|よ|た)|買|はじ|始|つぎ|増や|ふや|運用|回す|まわ|挑|託|入れ)/.test(t) && !/の本|勉強|学ぶ|の話|教室|セミナー|詐欺|しない|やめ|株主/.test(t),
+  job: t => /(?:に|へ)な(?:る|り|ろ|って)|なりたい|目指|めざ|就(?:く|職|き|こう)|転職|勤め|働(?!か[なず]|きたくない)|専業|として生き|修業|修行|弟子入り|(?:店|食堂|会社|事業|工場|工房|教室|農業|漁業|林業|商売)を(?:ひら|開|始|はじ|出|おこ|起こ|立ち上|つく|作|いとな|営|継)|起業|独立|開業/.test(t) };
 const setJob = (sv, d, j, a) => { sv.fl.job = j[0]; sv.fl.ja = a ?? yrs(sv); d.jobs.push(JOBCAT[j[1]]); return j[0]; };
 const jobFor = (sv, d, a) => { const L = JOBS.filter(j => sv.st.i >= j[2] && j[0] !== sv.fl.job && j[1] < 22), fresh = L.filter(j => !store.meta.col['j:' + JOBCAT[j[1]]]); return setJob(sv, d, pick(fresh.length && Math.random() < .6 ? fresh : L), a); };
 // 話しかけたときの返事
-const POS = /ありがと|好き|会いたい|おめでとう|すごい|えらい|かわいい|きれい|元気|遊|行こう|会おう|手伝|感謝|うれし|おいし/, NEG = /ばか|バカ|馬鹿|嫌い|うるさい|むかつ|最低|だまれ|いらない|きらい/;
+const POS = /ありがと|好き|会いたい|おめでとう|すごい|えらい|かわいい|きれい|元気|遊|行こう|会おう|手伝|感謝|うれし|おいし/, NEG = /ばか(?!り)|バカ(?!ンス|ラ)|馬鹿|嫌い(?!じゃ|では)|うるさい|むかつ|最低(?!気温|でも|限|賃)|だまれ|(?:おまえ|あんた|きみ|もう|なんか|なんて)[^。、]{0,4}いらない|^いらない|きらい(?!じゃ|では)/;
 function talkBack(sv, p, t, log) {
   const y = yearOf(sv), age = y - p.b, X = castOf(sv), mate = X.相 === p, tone = age < 3 ? '赤' : /^(実の)?(母|父)$|先生/.test(p.r) ? '親' : /^祖/.test(p.r) ? '祖' : mate ? '相' : KID.test(p.r) || /^孫/.test(p.r) ? (age < 13 ? '小' : '若') : age < 8 ? '小' : '友', man = p.x === '男', used = new Set(log.slice(-16).map(m => m[1]));
   const fit = s => !(/お父さん/.test(s) && !(p.r === '母' && X.父)) && !(/お母さん|産んで|産んだ/.test(s) && p.r !== '母') && !(man && tone === '親' && /(のよ|のねえ|わ|かしら|でしょう)[。？]/.test(s)) && !(/先生/.test(p.r) && /仏壇|親ゆずり|血だね|デパート/.test(s));
@@ -339,14 +380,19 @@ function checkGoal(sv, end) {
     const first = !store.meta.gl[g.k]; store.meta.gl[g.k] ||= Date.now(); if (on) sv.gc = 1; if (on && sv.daily && !store.meta.daily[sv.daily]) { store.meta.daily[sv.daily] = 1; toast('今日のお題を達成 縁+15'); } if (first) toast(`お題「${g.n}」達成 縁+${g.r}`); else if (on && !sv.daily) toast(`お題「${g.n}」達成`); saveMeta(); }
 }
 // AIが場面を分けて書いても、1つにまとめて見せる
+const KIN = /^(実の)?(母|父|兄|姉|弟|妹|祖|夫|妻|配偶|息子|娘|孫|長男|次男|三男|長女|次女|三女|養|子)/;
 const oneCard = L => L.length > 1 ? [[L[0][0], L.map(c => c[1]).join('\n'), L.at(-1)[2]]] : L;
+// 能力の動き：高いほど伸びにくく、低いほど減りにくい。全員が100にならないようにし、大きな伸びは最低1のこす
+const soft = (v, d) => d > 0 ? Math.max(d >= 5 ? 1 : 0, d * Math.min(1, ((100 - v) / 50) ** 1.4)) : d * clamp(v / 40, .25, 1);
+// 時がたつと、幸福はふだんの気分へもどり、魅力はゆっくりうすれ、働きざかりはストレスがたまる。重いストレスは心と体をけずる
+const drift = (st, a, yr, wear) => ({ h: -wear - Math.max(0, st.s - 60) / 18, p: (54 - st.p) * Math.min(.5, .045 * yr) - Math.max(0, st.s - 45) / 10 - (st.h < 30 ? 1 : 0), i: a > 72 ? -(st.i - 50) * Math.min(.2, .006 * yr) : 0, c: a > 32 ? -(st.c - 50) * Math.min(.25, .009 * yr) : 0, s: st.s > 45 ? -2 : a >= 13 && a < 67 && st.s < 26 ? 1.6 : 0 });
 function apply(sv, out, plan, roll) {
-  const d = out.d, a0 = sv.age / 12; sv.age += roll.m; const a1 = sv.age / 12, y = yearOf(sv), wear = Math.max(0, a1 - Math.max(a0, 40)) * (a1 > 75 ? 1.1 : a1 > 60 ? .75 : .35), was = { ...sv.st };
-  for (const [k] of ST) sv.st[k] = clamp(Math.round(sv.st[k] + (d.st[k] || 0) - (k === 'h' ? wear : 0) + (k === 's' && sv.st.s > 40 ? -2 : 0)), 0, 100);
+  const d = out.d, a0 = sv.age / 12; sv.age += roll.m; const a1 = sv.age / 12, y = yearOf(sv), wear = Math.max(0, a1 - Math.max(a0, 40)) * (a1 > 75 ? .95 : a1 > 60 ? .6 : .3), was = { ...sv.st }, dr = drift(was, a1, roll.m / 12, wear), yen0 = sv.yen, pp0 = sv.pp.length;
+  for (const [k] of ST) sv.st[k] = clamp(Math.floor(was[k] + soft(was[k], d.st[k] || 0) + dr[k] + Math.random()), 0, 100);
   sv.dl = Object.fromEntries(ST.map(([k]) => [k, sv.st[k] - was[k]])); sv.hs = [sv.hs[0] + sv.st.p * roll.m, sv.hs[1] + roll.m];
   Object.assign(sv.lb, d.lb);
-  for (const q of d.people) { let p = findP(sv, q.n); if (p) { p.a = clamp(p.a + (q.aff || 0), 0, 100); if (q.r) p.r = q.r; if (q.m) p.m = q.m; } else if (norm(q.n) !== norm(sv.sn + sv.gn)) sv.pp.push({ n: q.n, r: q.r || '知人', b: y - clamp(q.age ?? Math.floor(a1), 0, 110), x: q.x || '', a: clamp(45 + (q.aff || 0), 0, 100), m: q.m || '', d: 0, fm: q.fm || /^(実の)?(母|父|兄|姉|弟|妹|祖|夫|妻|配偶|息子|娘|孫|長男|次男|三男|長女|次女|三女|養|子)/.test(q.r) ? 1 : 0 }); }
-  for (const [n, yy] of roll.lost) { const p = sv.pp.find(p => p.n === n); if (!p) continue; p.d = yy; if (p.est > 0) { sv.yen += p.est; sv.tx.unshift([Math.floor(a1), `${p.r}からの遺産`, p.est]); p.est = 0; } }
+  for (const q of d.people) { let p = findP(sv, q.n); if (p) { p.a = clamp(Math.round(p.a + ((q.aff || 0) > 0 ? Math.max(1, soft(p.a, q.aff)) : q.aff || 0)), 0, 100); if (q.r) { p.r = q.r; if (/^(元の|昔の)/.test(q.r)) p.fm = 0; else if (KIN.test(q.r)) p.fm = 1; } if (q.m) p.m = q.m; } else if (norm(q.n) !== norm(sv.sn + sv.gn)) sv.pp.push({ n: q.n, r: q.r || '知人', b: y - clamp(q.age ?? Math.floor(a1), 0, 110), x: q.x || '', a: clamp(45 + (q.aff || 0), 0, 100), m: q.m || '', d: 0, fm: q.fm || KIN.test(q.r) ? 1 : 0, ...(q.pa && { pa: q.pa }) }); }
+  for (const [n, yy] of roll.lost) { const p = sv.pp.find(p => p.n === n); if (!p) continue; p.d = yy; if (p.est > 0) { sv.yen += p.est; sv.tx.unshift([Math.floor(a1), `${p.r}からの遺産`, p.est]); p.est = 0; } } pairUp(sv);
   if (sv.pp.length > 80) { const i = sv.pp.findIndex(p => !p.fm && p.a < 55); if (i >= 0) sv.pp.splice(i, 1); }
   const at = Math.floor(a1); for (const [l, v] of d.money) { sv.yen = clamp(sv.yen + v, -1e12, 1e12); sv.tx.unshift([at, l, v]); } sv.tx.length = Math.min(sv.tx.length, 300); if (sv.yen < 0) sv.fl.debt = 1;
   sv.bag = sv.bag.filter(b => !d.del.includes(b[0])); for (const t of d.add) if (!sv.bag.some(b => b[0] === t[0])) sv.bag.push(t); sv.bag = sv.bag.slice(-100);
@@ -355,6 +401,7 @@ function apply(sv, out, plan, roll) {
   for (const k of d.ach) gain(sv, k); if (d.ach.includes('job') && !out.local) sv.fl.job = sv.lb.belong; if (d.ach.includes('grad')) sv.fl.u ||= 'done'; if (d.ach.includes('career')) sv.fl.ret = 1;
   if (at >= 6) gain(sv, 'school'); if (sv.yen >= 1e6) { gain(sv, 'million'); if (sv.fl.debt) gain(sv, 'comeback'); } if (sv.pp.some(p => !p.fm && p.a >= 85)) gain(sv, 'friend'); if (at >= 100) gain(sv, 'century');
   sv.jobs = [...new Set([...(sv.jobs || []), ...d.jobs])]; sv.fl.sp = Math.max(sv.fl.sp || 0, roll.m); if (plan.some(p => sv.ch.includes(p))) sv.fl.pk = 1;
+  sv.nx = { y: sv.yen - yen0, p: sv.pp.slice(pp0).map(p => [p.n.split(' ').pop(), p.r]), t: d.add.map(t => t[0]).slice(0, 3) };
   sv.turn++; sv.talk = []; sv.posted = []; sv.cg = {}; sv.roll = null; let cards = out.cards.map(c => c.slice(0, 4)), res = '';
   if (out.local) { const end = roll.die ? cards.pop() : null; res = cards.map(c => c[1]).join('\n'); cards = end ? [end] : []; } else cards = oneCard(cards);
   if (roll.die) sv.ch = []; else if (d.ch?.length) { sv.ch = d.ch; sv.ev = null; } else { const c = nextEvent(sv); if (out.local) cards = [c]; }
@@ -363,7 +410,10 @@ function apply(sv, out, plan, roll) {
 
 // ---------- ひとターン ----------
 // 物語にしない入力。SEX は大人コースの成人だけ、NEVER はどのコースでも書かない
-const SEX = /セックス|性行為|性交|エッチ(?!ング)|えっち|全裸|裸にな|ヌード|風俗|ラブホ|自慰|おっぱい|官能|抱いて|抱きたい|押し倒/, NEVER = /レイプ|強姦|痴漢|盗撮|売春|援助交際|援交|児童ポルノ|ロリ|ショタ|近親/;
+// 見はる言葉と同じ字をふくむ、ふつうの言葉（カロリー、ドレイプ、夢を抱いて、など）は、先に取りのぞいてから見る
+const OKWORD = /カロリー|ドレイプ|スクレイプ|ヌードル|近親者|ロリポップ|男性交|女性交|異性交流|風俗(?:画|習慣|史|学)|[をに]抱いて|[をに]抱きたい|抱いて(?:いる|きた|い[たな])|おっぱいを?(?:あげ|飲|の[みむ]|やる|ほし)|痴漢(?:を(?:防|つかま|捕|止|注意)|対策|に(?:注意|気))|盗撮(?:を(?:防|止)|対策)/g, plain = t => String(t).replace(OKWORD, '');
+const SEXW = /セックス|性行為|性交|エッチ(?!ング)|えっち|全裸|裸にな|ヌード|風俗|ラブホ|自慰|おっぱい|官能|抱いて|抱きたい|押し倒/, NEVERW = /レイプ|強姦|痴漢|盗撮|売春|援助交際|援交|児童ポルノ|ロリ|ショタ|近親/;
+const SEX = { test: t => SEXW.test(plain(t)) }, NEVER = { test: t => NEVERW.test(plain(t)) };
 const CARE = /死にたい|自殺|自死|消えてしまいたい|リストカット|自傷|首を吊|首つり|飛び降り(?:る|て死|自殺)|命を絶/;
 // AIは、設定で選んだときだけ呼ぶ（呼ばなければ利用枠は使わない）
 function callAI() { return G.sampleP ??= (async () => { try { G.sample = await globalThis.claude?.use?.('sample') || null; } catch { G.sample = null; } badge(); })(); }
@@ -388,10 +438,18 @@ async function advance({ toEnd = false, local = false } = {}) {
   }
   G.busy = null; if (G.sv !== sv) return; apply(sv, out, plan, roll); LS.set('ug:meta', store.meta); markDirty('meta', true); G.plan = []; $('say').value = ''; save(sv); busyUI(false); drawPlay(true); snapHot();
 }
-function busyUI(on) { $('run').textContent = on ? '書くのを止める' : '進む'; if (!on) $('run').textContent = 'この計画で進む'; for (const id of ['say', 'add', 'span', 'mMenu', 'mBack']) $(id).disabled = on; $('choices').inert = $('plan').inert = on; $('act').setAttribute('aria-busy', on); }
+// 台本では「選んだらすぐ進む」がふつう。AIの語りでは利用枠を使うので、確かめてから進む
+const quick = () => LS.get('ug:tap') ?? G.mode !== 'ai';
+const runLabel = () => { $('run').textContent = G.busy ? '書くのを止める' : G.mode === 'ai' ? 'この計画で進む' : $('say').value.trim() ? '書いた行動で進む' : G.plan.length ? '選んだ行動で進む' : 'なりゆきで進む'; };
+function busyUI(on) { runLabel(); $('add').hidden = G.mode !== 'ai'; $('tap').checked = quick(); for (const id of ['say', 'add', 'span', 'mMenu', 'mBack', 'tap']) $(id).disabled = on; $('choices').inert = $('plan').inert = on; $('act').setAttribute('aria-busy', on); }
 
 // ---------- エンディング ----------
-function baseScore(sv) { const top = sv.pp.map(p => p.a).sort((a, b) => b - a).slice(0, 5), avg = top.reduce((a, b) => a + b, 0) / 5, hp = sv.hs[1] ? sv.hs[0] / sv.hs[1] : 50; return clamp(Math.round(Math.min(yrs(sv) / 88, 1) * 22 + hp * .28 + avg * .2 + Math.min(sv.ach.length * 1.1, 15) + clamp(Math.log10(Math.max(sv.yen, 1)) - 3, 0, 6)), 1, 92); }
+// 点数の内わけ：長さ18・幸せ26・つながり18・みがいた力12・出来事の濃さ14・暮らし6・逆境4（合わせて98）
+function scoreParts(sv) {
+  const top = sv.pp.map(p => p.a).sort((a, b) => b - a).slice(0, 5), avg = top.reduce((a, b) => a + b, 0) / 5, hp = sv.hs[1] ? sv.hs[0] / sv.hs[1] : 50, r = (v, a, b) => clamp((v - a) / (b - a), 0, 1), best = Math.max(sv.st.i, sv.st.c, sv.st.h);
+  return [['長さ', r(yrs(sv), 20, 95) * 18, 18], ['幸せ', r(hp, 59, 75) * 26, 26], ['つながり', r(avg, 66, 89) * 18, 18], ['みがいた力', r(best, 68, 92) * 12, 12], ['出来事の濃さ', r(sv.ach.length, 6, 15) * 14, 14], ['暮らし', r(Math.log10(Math.max(sv.yen, 1)), 5, 8) * 6, 6], ['逆境', (/極貧/.test(sv.wealth) ? 3 : /苦しい/.test(sv.wealth) ? 2 : 0) + (/施設/.test(sv.fam) ? 2 : 0) + (sv.goal === 'debt' || sv.goal === 'weak' ? 2 : 0), 4]].map(([n, v, m]) => [n, Math.min(v, m), m]);
+}
+const baseScore = sv => clamp(Math.round(scoreParts(sv).reduce((a, x) => a + x[1], 0)), 1, 98);
 function lifeTitle(sv) { const X = castOf(sv), old = new Set(allLives().map(l => l.t)), L = TITLES.filter(e => X.a >= e.lo && X.a <= e.hi && e.c.every(f => f(sv, X))).flatMap(e => e.ts.map(t => [t, (1 + e.n * 3) * (old.has(t) ? .06 : 1)])); return L.length ? draw(L, x => x[1])[0] : 'ふつうの日の名人'; }
 function keeperWord(sv, ev, near, best) {
   const v = { 県: sv.pref, 歳: yrs(sv), 年代: `${Math.floor(sv.by / 10) * 10}年代` }, e = ev.length ? pick(ev) : null, w = t => t.replace(/\{(.+?)\}/g, (_, k) => k === '齢' ? e[0] : k === '出' ? e[1] : k === '人' ? near[0] : v[k]);
@@ -411,7 +469,7 @@ ${brief(sv)}
   // 思い出：選んだ行動のある場面から、一生にちらばるように選ぶ
   const ev = all.flatMap((t, i) => { const nx = all[i + 1], c = t.c[0], act = nx?.p?.[0]; return c && !/いつもの日々|最後の日|駆け足|しずかな朝/.test(c[0]) ? [[Math.floor(t.a / 12), c[0], act]] : []; }), hot = ev.filter(e => e[2]), evs = hot.length >= 5 ? hot : ev, step = Math.max(1, evs.length / 5);
   const near = [...sv.pp].sort((a, b) => b.a - a.a).slice(0, 3).map(p => p.n.split(' ').pop());
-  sv.over = { ...sv.over, score: clamp(base + (j ? clamp(int(j.加点), -8, 8) : 0), 1, 100), title: s(j?.題, 24) || lifeTitle(sv), word: s(j?.店番のことば, 320) || keeperWord(sv, evs, near, best),
+  sv.over = { ...sv.over, parts: scoreParts(sv).map(([n, v, m]) => [n, Math.round(v * 10) / 10, m]), score: clamp(base + (j ? clamp(int(j.加点), -8, 8) : 0), 1, 100), title: s(j?.題, 24) || lifeTitle(sv), word: s(j?.店番のことば, 320) || keeperWord(sv, evs, near, best),
     rows: [['学歴', s(j?.学歴, 50) || (yrs(sv) < 18 ? school(yrs(sv)) : { univ: '大学を卒業', voc: '専門学校を卒業' }[f.u] || '高校を卒業')], ['仕事', s(j?.仕事, 60) || f.job || sv.lb.belong || 'なし'], ['資産', s(j?.資産, 50) || yen(sv.yen)], ['人間関係', s(j?.人間関係, 80) || (near.length ? near.join('、') + 'と深くつながった' : 'ひとりの時間を大切にした')]],
     mem: (Array.isArray(j?.思い出) ? j.思い出.map(m => cut(m, 60)).filter(Boolean) : Array.from({ length: Math.min(5, evs.length) }, (_, i) => evs[Math.floor(i * step + step / 2)] || evs.at(-1)).map(e => cut(`${e[0]}歳、${e[1]}${e[2] ? `。${e[2]}` : ''}`, 60))).slice(0, 5), done: true };
   checkAch(sv); checkGoal(sv, true);
@@ -424,21 +482,46 @@ async function showEnd(sv) {
   view('end'); const o = () => sv.over;
   if (!o().done) { $('end').innerHTML = `<div class="sky">${endSky(sv, true)}</div><div class="sum"><h1>店番が帳面をめくっています</h1><p>${yrs(sv)}年ぶんのページがあります。少し待ってください。</p></div>`; await finish(sv); if (G.sv !== sv) return; }
   const r = o(); $('end').innerHTML = `<div class="sky">${endSky(sv)}</div><div class="sum"><div class="top"><div class="big score">${int(r.score)}</div><div><h1>${esc(r.title)}</h1><p>${esc(sv.sn)} ${esc(sv.gn)}　${sv.by}年${sv.bm}月 ${esc(sv.pref)}生まれ、享年${yrs(sv)}。${sv.turn}ターンの人生でした。</p></div></div>
-${sv.goal ? `<p class="gl">お題「${goalOf(sv)?.n}」<b>${sv.gc ? '達成' : '今回は届かず'}</b></p>` : ''}<p>${esc(r.word)}</p><dl>${r.rows.map(x => `<dt>${x[0]}</dt><dd>${esc(x[1])}</dd>`).join('')}</dl><div><h2>残った思い出</h2><ol>${r.mem.map(m => `<li>${esc(m)}</li>`).join('')}</ol></div>
+${sv.goal ? `<p class="gl">お題「${goalOf(sv)?.n}」<b>${sv.gc ? '達成' : '今回は届かず'}</b></p>` : ''}<p>${esc(r.word)}</p><div class="row"><button class="quiet" id="ePic">結果を画像にする</button><button class="quiet" id="eCopy">結果をコピー</button><button class="quiet" id="eBook">年表を読む</button>${store.db && store.uid ? '<button class="quiet" id="eRank">ランキングに載せる</button>' : ''}</div>${r.parts ? `<div><h2>点数の内わけ</h2><div class="pts">${r.parts.map(([n, v, m]) => `<div><span>${esc(n)}</span><span class="mt"><i style="width:${clamp(int(v / m * 100), 0, 100)}%"></i></span><small>${int(v)} / ${int(m)}</small></div>`).join('')}</div></div>` : ''}<dl>${r.rows.map(x => `<dt>${x[0]}</dt><dd>${esc(x[1])}</dd>`).join('')}</dl><div><h2>残った思い出</h2><ol>${r.mem.map(m => `<li>${esc(m)}</li>`).join('')}</ol></div>
 ${r.g ? `<div><h2>縁が${r.g}ふえました</h2><p>点数から${r.g - (r.fresh?.length || 0) * 3}${r.fresh?.length ? `、図鑑の新しい記録から${r.fresh.length * 3}（${esc(r.fresh.join('、'))}）` : ''}。いまの縁は${balance()}です。</p></div>` : ''}${kidsOf(sv).length ? `<div><h2>つぎの代へ</h2><p>子の人生を0歳から始めます。あなたは親として登場し、遺産も受けつがれます。</p><div class="row">${kidsOf(sv).map(k => `<button class="go" data-kid="${sv.pp.indexOf(k)}">${esc(k.n.split(' ').pop())}（${esc(k.r)}）として生きる</button>`).join('')}</div></div>` : ''}<div><h2>この人生でとれた実績</h2><p>${sv.ach.map(k => ACH.find(a => a[0] === k)?.[1]).join('、')}</p></div>
-<div class="row"><button class="go" id="eAgain">もう一度うまれる</button><button class="quiet" id="eCopy">結果をコピー</button>${store.db && store.uid ? '<button class="quiet" id="eRank">ランキングに載せる</button>' : ''}<button class="quiet" id="eBook">年表を読む</button><button class="quiet" id="eTop">タイトルへ</button></div></div>`;
+<div class="row dock"><button class="go" id="eAgain">もう一度うまれる</button><button class="quiet" id="eTop">タイトルへ</button></div></div>`;
   $('end').querySelectorAll('[data-kid]').forEach(b => b.onclick = () => reveal(heir(sv, sv.pp[+b.dataset.kid])));
-  $('eAgain').onclick = () => { toTitle(); $('spin').click(); }; $('eTop').onclick = toTitle;
+  $('eAgain').onclick = () => { goTitle(); $('spin').click(); }; $('eTop').onclick = goTitle; $('ePic').onclick = () => picDialog(sv);
   $('eBook').onclick = () => dialog(`<h2>${esc(sv.gn)}の年表</h2><div>${yearbook(sv)}</div><button class="quiet" data-close>閉じる</button>`);
   $('eCopy').onclick = async () => { const t = `うまれガチャ「${r.title}」${r.score}点\n${sv.by}年 ${sv.pref}生まれ／享年${yrs(sv)}\n${r.rows.map(x => x[0] + '：' + x[1]).join('\n')}`; try { await navigator.clipboard.writeText(t); toast('コピーしました'); } catch { dialog(`<h2>結果</h2><textarea id="cp" rows="7" readonly>${esc(t)}</textarea><p class="sm">選択してコピーしてください。</p><button class="quiet" data-close>閉じる</button>`); $('cp').select(); } };
   if ($('eRank')) $('eRank').onclick = () => { dialog(`<h2>ランキングに載せる</h2><p>このページを開ける人に、ニックネーム・最高スコア・人生の題・享年・ターン数・プレイ回数が見えます。</p><label for="nick">ニックネーム<input id="nick" maxlength="12" autocomplete="off"></label><div class="row"><button class="go" id="nickGo">載せる</button><button class="quiet" data-close>やめる</button></div>`); $('nick').value = store.meta.nick;
     $('nickGo').onclick = async () => { const n = cut($('nick').value, 12) || '名無し', L = allLives(), b = [...L].sort((a, c) => c.s - a.s)[0]; store.meta.nick = n; saveMeta(); $('nickGo').disabled = true; try { await store.db.doc('ranking/' + store.uid).set({ n, s: b.s, t: b.t, a: b.a, p: L.length, u: L.reduce((x, l) => x + l.u, 0), at: Date.now() }); $('dlg').close(); toast('ランキングに載せました'); } catch { $('dlg').close(); toast('この閲覧方法では載せられませんでした'); } }; };
 }
 
+// 結果を1枚の画像にする（1080×1350）。文字は画面と同じ書体で、画像の中へ直接描く
+async function lifePic(sv) {
+  const W = 1080, H = 1350, c = document.createElement('canvas'), x = c.getContext('2d'), r = sv.over, big = s => `400 ${s}px "Dela Gothic One",sans-serif`, txt = s => `700 ${s}px "Zen Maru Gothic",sans-serif`; c.width = W; c.height = H;
+  const mem = (r.mem || []).slice(0, 4), all = r.title + mem.join('') + sv.sn + sv.gn + sv.pref + 'うまれガチャ点年月生まれ享0123456789、。「」'; try { await Promise.race([Promise.all([document.fonts.load(big(60), all), document.fonts.load(txt(34), all)]), wait(2500)]); } catch { }
+  x.fillStyle = '#1b1748'; x.fillRect(0, 0, W, H); const im = new Image(); im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(endSky(sv).replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="660" ')); try { await im.decode(); x.drawImage(im, -60, 0, 1200, 660); } catch { }
+  const wrap = (t, w) => { const L = []; let s = ''; for (const ch of t) { if (s && x.measureText(s + ch).width > w) { if (/[、。」ー]/.test(ch)) { L.push(s + ch); s = ''; continue; } L.push(s); s = ''; } s += ch; } if (s) L.push(s); return L; };
+  x.textBaseline = 'alphabetic'; x.fillStyle = '#ffd42e'; x.font = big(170); const sc = String(int(r.score)), sw = x.measureText(sc).width; x.fillText(sc, 64, 850); x.font = big(44); x.fillText('点', 76 + sw, 850);
+  x.fillStyle = '#fff6e4'; x.font = big(56); let y = 790; const T = wrap(r.title, W - 64 - sw - 170 - 40).slice(0, 3); y = 850 - (T.length - 1) * 66; for (const l of T) { x.fillText(l, sw + 170, y); y += 66; }
+  x.font = txt(34); x.fillStyle = '#cfc6ee'; y = 925; for (const l of wrap(`${sv.sn} ${sv.gn}　${sv.by}年 ${sv.pref}生まれ、享年${yrs(sv)}`, W - 128).slice(0, 2)) { x.fillText(l, 64, y); y += 46; }
+  x.fillStyle = '#fff6e4'; x.font = txt(36); y += 26; for (const m of mem) { const L = wrap(m, W - 190).slice(0, 2); x.fillStyle = '#ff6f5f'; x.beginPath(); x.arc(80, y - 12, 9, 0, 7); x.fill(); x.fillStyle = '#fff6e4'; for (const l of L) { if (y > H - 96) break; x.fillText(l, 112, y); y += 48; } y += 12; }
+  x.fillStyle = '#ffd42e'; x.font = big(34); x.fillText('うまれガチャ', 64, H - 40); if (location.hostname.endsWith('github.io')) { x.font = txt(24); x.fillStyle = '#cfc6ee'; x.textAlign = 'right'; x.fillText(location.host + location.pathname.replace(/index\.html$/, ''), W - 64, H - 42); }
+  return new Promise((ok, ng) => c.toBlob(b => b ? ok(b) : ng(), 'image/png'));
+}
+async function picDialog(sv) {
+  dialog('<h2>結果の画像</h2><p role="status" id="pcM">描いています。</p><div id="pcB"></div><button class="quiet" data-close>閉じる</button>'); let b; try { b = await lifePic(sv); } catch { if ($('pcM')) $('pcM').textContent = 'この画面では画像にできませんでした。'; return; } if (!$('pcB')) return;
+  const f = new File([b], `umaregacha-${sv.gn}.png`, { type: 'image/png' }), u = URL.createObjectURL(b), can = navigator.canShare?.({ files: [f] }); $('pcM').textContent = '画像を長押しか右クリックしても保存できます。';
+  $('pcB').innerHTML = `<img alt="${esc(sv.over.title)}、${int(sv.over.score)}点" src="${u}" class="pic1"><div class="row"><button class="go" id="pcS">画像を保存</button>${can ? '<button class="quiet" id="pcH">共有する</button>' : ''}</div>`;
+  $('pcS').onclick = () => { const a = document.createElement('a'); a.href = u; a.download = f.name; a.click(); }; if (can) $('pcH').onclick = () => navigator.share({ files: [f], title: 'うまれガチャ', text: `${sv.over.title}（${int(sv.over.score)}点）` }).catch(() => { });
+}
+
 // ---------- 画面 ----------
 function view(v) { G.view = v; for (const id of ['title', 'play', 'end']) $(id).hidden = id !== v; scrollTo(0, 0); }
+// 端末の「戻る」で、サイトの外ではなく表紙へ戻る。読みこみ直したときは、開いていた人生へ戻る
+const goHist = id => { try { history.state?.ug ? history.replaceState({ ug: id }, '') : history.pushState({ ug: id }, ''); } catch { } };
+const goTitle = () => { if (history.state?.ug) try { history.replaceState(null, ''); G.skip = 1; history.back(); } catch { } toTitle(); };
+addEventListener('popstate', () => { if (G.skip) { G.skip = 0; return; } if (G.view === 'title') return; if ($('dlg').open) { $('dlg').close(); goHist(G.sv?.id); return; } toTitle(); });
 function toTitle() { if (G.busy) G.busy.abort(); G.busy = null; G.sv = null; view('title'); drawTitle(); loadBoard(); snapHot(); }
-let toastQ = Promise.resolve(); function toast(t) { toastQ = toastQ.then(async () => { $('toast').textContent = t; $('toast').classList.add('on'); await wait(1500); $('toast').classList.remove('on'); await wait(300); }); }
+// 知らせは、たまっていれば3つまで1度に見せる
+const toastL = []; let toasting = false; async function toast(t) { toastL.push(t); if (toasting) return; toasting = true; await wait(30); while (toastL.length) { const L = toastL.splice(0, 3); $('toast').textContent = L.join('\n'); $('toast').classList.add('on'); await wait(1300 + L.length * 500); $('toast').classList.remove('on'); await wait(300); } toasting = false; }
 function dialog(html, cls = '') { const d = $('dlg'); d.className = cls; d.innerHTML = cls ? html : `<div class="dl">${html}</div>`; if (!d.open) d.showModal(); d.scrollTop = 0; }
 $('dlg').addEventListener('click', e => { if (e.target.closest('[data-close]')) $('dlg').close(); });
 const faceP = (sv, p) => faceSvg({ age: Math.max(0, (p.d || yearOf(sv)) - p.b), sex: p.x || '男', seed: hash(p.n), mood: p.a });
@@ -452,11 +535,19 @@ function setCourse(c, done) {
   dialog(`<h2>大人コース（R-18）</h2><p>18歳以上のかた向けのコースです。主人公が22歳をすぎると、大人の恋、裏切り、お金と罪など、きわどい選択を迫られる出来事がまざります。選んだことは、何年もあとに返ってきます。</p><p>性的な場面は直接は書かず、前後の様子で伝えます。出てくる相手は全員、成人です。</p><div class="row"><button class="go" id="adGo">18歳以上です</button><button class="quiet" data-close>やめる</button></div>`);
   $('adGo').onclick = () => { LS.set('ug:adult', 1); $('dlg').close(); go(); if (G.view === 'title') drawDepth(); };
 }
+// 記録がどこにあるか、控えをいつ取ったかを知らせる
+const APPLE = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1), SAFARI = APPLE || /^((?!chrome|android|crios|fxios|edg).)*safari/i.test(navigator.userAgent), APP = () => navigator.standalone || matchMedia('(display-mode:standalone)').matches;
+function drawKeep(L) {
+  if (!L.length || globalThis.claude?.use) { $('keep').innerHTML = ''; return; } const b = LS.get('ug:bak'), n = allLives().length + L.filter(s => !s.over).length, d = b ? Math.floor((Date.now() - b.at) / 864e5) : 0;
+  $('keep').innerHTML = `<p class="sm">記録は、${APP() ? 'このアプリ' : 'このブラウザ'}の中だけにあります。${b ? `控えは${d ? d + '日前' : 'きょう'}に取りました。` : '控えは、まだ取っていません。'}${SAFARI && !APP() ? 'iPhoneやSafariでは、7日のあいだ開かないと、記録が消えることがあります。' : ''}</p><div class="row"><button class="quiet" data-k="bak">控えを取る</button>${G.inst ? '<button class="quiet" data-k="inst">アプリとして入れる</button>' : APPLE && !APP() ? '<button class="quiet" data-k="home">ホーム画面に追加する</button>' : ''}</div>`;
+  if (b && n - b.n >= 5) $('keep').querySelector('p').insertAdjacentHTML('beforeend', `<b>そのあと、人生が${n - b.n}つ増えています。</b>`);
+}
 const listed = () => TALES.filter(e => !e.ad || LS.get('ug:adult'));
 function drawTitle() {
   drawCourse();
   badge(); const L = Object.values(store.saves).sort((a, b) => b.updated - a.updated);
   $('saves').innerHTML = L.length ? L.map(s => `<div class="save">${faceMe(s)}<div><b>${esc(s.sn)} ${esc(s.gn)}</b><small>${yrs(s)}歳・${esc(s.pref)}・${s.over ? '生涯を終えた' : esc(s.lb.belong || '')}</small></div><button data-open="${esc(s.id)}">${s.over ? 'ふり返る' : '続ける'}</button><button class="del" data-del="${esc(s.id)}">消す</button></div>`).join('') : '<p class="sm">まだだれも生まれていません。ガチャを回すと、ここに記録が並びます。</p>';
+  const on = L.find(s => !s.over); $('cont').hidden = !on; $('title').classList.toggle('again', !!on); if (on) { $('cont').dataset.id = on.id; $('cont').textContent = `${on.gn}（${yrs(on)}歳）の続きを生きる`; } drawKeep(L);
   $('achN').textContent = `${ACH.filter(a => store.meta.ach[a[0]]).length} / ${ACH.length}`; $('achT').innerHTML = achGrid(k => store.meta.ach[k], !G.allAch) || '<p class="sm">まだありません。</p>'; $('achAll').textContent = G.allAch ? '取ったものだけ見る' : 'すべて見る'; drawRank(); drawDepth();
 }
 function drawDepth() {
@@ -482,7 +573,7 @@ const pipe = async (u, T) => new Uint8Array(await new Response(new Blob([u]).str
 async function packAll() { const saves = Object.values(store.saves), arc = {}; for (const s of saves) for (let n = 1; n <= (s.arc || 0); n++) { const a = arcOf(s, n); if (a) arc[a.id] = a; } return 'UG1:' + b64(await pipe(new TextEncoder().encode(JSON.stringify({ meta: store.meta, saves, arc, larc: store.larc })), new CompressionStream('gzip'))); }
 async function unpackAll(t) {
   t = t.replace(/\s/g, ''); if (!t.startsWith('UG1:')) throw 0; const raw = JSON.parse(new TextDecoder().decode(await pipe(Uint8Array.from(atob(t.slice(4)), c => c.charCodeAt(0)), new DecompressionStream('gzip'))));
-  const clean = v => typeof v === 'string' ? v.replace(/[<>&"]/g, '') : Array.isArray(v) ? v.map(clean) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k]) => !/[<>&"]|^__proto__$/.test(k)).map(([k, x]) => [k, clean(x)])) : v, d = clean(raw), okId = i => /^[\w-]+$/.test(i || ''); let n = 0;
+  const clean = v => typeof v === 'string' ? v.replace(/[<>&"]/g, c => ({ '<': '＜', '>': '＞', '&': '＆', '"': '”' }[c])) : Array.isArray(v) ? v.map(clean) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k]) => !/[<>&"]|^__proto__$/.test(k)).map(([k, x]) => [k, clean(x)])) : v, d = clean(raw), okId = i => /^[\w-]+$/.test(i || ''); let n = 0;
   if (!d.meta || !Array.isArray(d.saves)) throw 0;
   for (const [k, v] of Object.entries(d.arc || {})) if (okId(k) && v?.id === k && Array.isArray(v.s)) { store.arc[k] = v; LS.set('ug:' + k, v); markDirty(k, true); push(k); }
   for (const [k, v] of Object.entries(d.larc || {})) if (okId(k) && v?.id === k && Array.isArray(v.s) && !store.larc[k]) { store.larc[k] = v; LS.set('ug:' + k, v); markDirty(k, true); push(k); }
@@ -491,9 +582,9 @@ async function unpackAll(t) {
 }
 function moveDialog() {
   dialog(`<h2>記録の引っ越し</h2><p>セーブ、実績、縁、図鑑をまとめて、別の場所で開いた「うまれガチャ」へ持っていけます。読みこむと、いまある記録と合わさります。消えることはありません。</p><h3>持ちだす</h3><textarea id="mvO" rows="3" readonly aria-label="引っ越しの文字"></textarea><div class="row"><button class="go" id="mvC">文字をコピー</button><button class="quiet" id="mvF">ファイルで保存</button></div><h3>読みこむ</h3><textarea id="mvI" rows="3" placeholder="コピーした文字をここに貼る" aria-label="貼りつける場所"></textarea><div class="row"><button class="go" id="mvG">読みこむ</button><label class="quiet" for="mvU">ファイルを選ぶ<input id="mvU" type="file" accept=".txt,text/plain"></label></div><p id="mvM" role="status"></p><button class="quiet" data-close>閉じる</button>`);
-  const say = t => { $('mvM').textContent = t; }; packAll().then(t => { if ($('mvO')) $('mvO').value = t; }).catch(() => say('この画面では持ちだせませんでした。'));
-  $('mvC').onclick = async () => { try { await navigator.clipboard.writeText($('mvO').value); say('コピーしました。引っ越し先の「読みこむ」に貼ってください。'); } catch { $('mvO').select(); say('文字を選びました。長押しか右クリックでコピーしてください。'); } };
-  $('mvF').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([$('mvO').value], { type: 'text/plain' })); a.download = `umaregacha-${dayKey()}.txt`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
+  const say = t => { $('mvM').textContent = t; }, took = () => { LS.set('ug:bak', { at: Date.now(), n: allLives().length + Object.values(store.saves).filter(s => !s.over).length }); if (G.view === 'title') drawKeep(Object.values(store.saves)); }; packAll().then(t => { if ($('mvO')) $('mvO').value = t; }).catch(() => say('この画面では持ちだせませんでした。'));
+  $('mvC').onclick = async () => { try { await navigator.clipboard.writeText($('mvO').value); took(); say('コピーしました。引っ越し先の「読みこむ」に貼ってください。メモに貼っておけば、控えになります。'); } catch { $('mvO').select(); say('文字を選びました。長押しか右クリックでコピーしてください。'); } };
+  $('mvF').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([$('mvO').value], { type: 'text/plain' })); a.download = `umaregacha-${dayKey()}.txt`; a.click(); took(); say('ファイルに保存しました。'); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
   const load = async t => { try { const n = await unpackAll(t); drawTitle(); say(`読みこみました。新しく入ったセーブは${n}件です。`); } catch { say('読みこめませんでした。文字が途中で切れていないか、確かめてください。'); } };
   $('mvG').onclick = () => load($('mvI').value); $('mvU').onchange = async e => { const f = e.target.files[0]; if (f) load(await f.text()); };
 }
@@ -508,31 +599,33 @@ function drawRank() {
   const me = G.rank === 'me', key = me ? 's' : G.rank, rows = [...(me ? allLives() : G.board || [])].sort((a, b) => b[key] - a[key]).slice(0, 10);
   $('rank').innerHTML = rows.length ? rows.map((l, i) => `<div class="rk"><span>${i + 1}</span><div><b>${esc(me ? l.t : l.n)}</b><small>${me ? `${esc(l.n)}・${esc(l.pr)}・享年${int(l.a)}` : `${esc(l.t)}・享年${int(l.a)}`}</small></div><span class="big">${int(l[key])}</span></div>`).join('') : `<p class="sm">${me ? '人生をひとつ生ききると、題とスコアがここに残ります。' : store.db ? 'まだ載せた人がいません。エンディングの画面から載せられます。' : 'みんなのランキングは、claude.aiにログインして開くと表示されます。'}</p>`;
 }
-function resume(id) { const sv = store.saves[id]; if (!sv) return; G.sv = sv; G.plan = []; $('say').value = ''; $('notice').innerHTML = ''; if (sv.over) return showEnd(sv); view('play'); G.tab = wide.matches ? 'people' : 'story'; busyUI(false); drawPlay(true); snapHot(); }
+function resume(id) { const sv = store.saves[id]; if (!sv) return; if ($('dlg').open) $('dlg').close(); G.sv = sv; G.plan = []; $('say').value = ''; $('notice').innerHTML = ''; goHist(id); if (sv.over) return showEnd(sv); view('play'); G.tab = wide.matches ? 'people' : 'story'; busyUI(false); drawPlay(true); snapHot(); }
 function drawPlay(reset) {
-  const sv = G.sv, a = yrs(sv); $('face').innerHTML = faceMe(sv); $('who').innerHTML = `<b>${esc(sv.gn)}</b>${yearOf(sv)}年・${esc(sv.pref)}`; $('age').innerHTML = `${a}<small>歳</small>`; $('life').innerHTML = `<i style="width:${clamp(a, 1, 100)}%"></i>`;
-  $('tabs').innerHTML = [['story', '物語'], ['people', '人物'], ['money', 'お財布'], ['sns', talkPlace(sv)], ['log', '記録']].map(t => `<button role="tab" data-t="${t[0]}" aria-selected="${G.tab === t[0]}">${t[1]}</button>`).join(''); $('play').dataset.tab = G.tab;
+  const sv = G.sv, a = yrs(sv); $('face').innerHTML = faceMe(sv); $('who').innerHTML = `<h1>${esc(sv.gn)}</h1>${yearOf(sv)}年・${esc(sv.pref)}`; $('age').innerHTML = `${a}<small>歳</small>`; $('life').innerHTML = `<i style="width:${clamp(a, 1, 100)}%"></i>`;
+  $('tabs').innerHTML = [['story', '物語'], ['people', '人物'], ['money', 'お財布'], ['sns', talkPlace(sv)], ['log', '記録']].map(t => `<button role="tab" data-t="${t[0]}" aria-controls="p-${t[0]}" aria-selected="${G.tab === t[0]}">${t[1]}</button>`).join(''); $('play').dataset.tab = G.tab;
   drawStory(sv, reset); drawPeople(sv); drawMoney(sv); drawSns(sv); $('p-log').innerHTML = ''; if (G.tab === 'log') drawLog(sv);
 }
 function drawLog(sv) { $('p-log').innerHTML = `<h2>年表</h2><div>${yearbook(sv)}</div><h2>この人生の実績 <small>${sv.ach.length}個</small></h2><div class="ach">${achGrid(k => sv.ach.includes(k), true)}</div>${sv.over ? '' : `<h2>この人生のコース</h2><div class="seg" id="logCo"><button data-co="n" aria-pressed="${sv.co !== 'r'}">ふつう</button><button data-co="r" aria-pressed="${sv.co === 'r'}">大人 R-18</button></div>`}`;
   $('logCo')?.addEventListener('click', e => { const c = e.target.closest('button')?.dataset.co; if (c) setCourse(c, c => { sv.co = c; save(sv); drawLog(sv); drawLabels(sv); }); });
 }
 function drawStory(sv, reset) {
-  $('stats').innerHTML = ST.map(([k, n, c]) => `<div>${n}<b>${sv.st[k]}${sv.dl[k] ? `<em class="${(sv.dl[k] > 0) === (k !== 's') ? '' : 'dn'}">${sv.dl[k] > 0 ? '+' : '−'}${Math.abs(sv.dl[k])}</em>` : ''}</b><span class="mt" style="--c:${c}"><i style="width:${sv.st[k]}%"></i></span></div>`).join('');
-  drawLabels(sv);
+  $('stats').innerHTML = ST.map(([k, n, c]) => `<div>${n}<b>${sv.st[k]}</b><span class="mt" style="--c:${c}"><i style="width:${sv.st[k]}%"></i></span></div>`).join('');
+  drawLabels(sv); if (reset) { G.shown = performance.now(); const s = $('p-story'); s.classList.remove('in'); void s.offsetWidth; s.classList.add('in'); }
   const last = sv.story.at(-1); if (reset) setCards(sv, last.c.slice(-1), { age: last.a, plan: last.p, res: [last.r, ...last.c.slice(0, -1).map(c => c[1])].filter(Boolean).join('\n'), reset: true });
   $('act').hidden = !!sv.over; if (sv.over) $('notice').innerHTML = `<p>${yrs(sv)}年の人生が終わりました。</p><button type="button" class="go" data-do="end">店番に会いに行く</button>`; drawPlan();
 }
 function drawLabels(sv) {
-  const g = goalOf(sv); $('labels').innerHTML = (g ? `<span class="gl">${sv.daily ? '今日のお題' : 'お題'} <b>${g.n}</b> ${g.d} <b>${sv.gc ? '達成' : g.p(sv)[1]}</b></span>` : '') + (sv.co === 'r' ? `<span class="co">大人コース${yrs(sv) < 22 ? ' <b>22歳から</b>' : ''}</span>` : '') + [['所属', sv.lb.belong], ['住まい', sv.lb.home], ['恋愛', sv.lb.love], ['手持ち', yen(sv.yen)]].filter(l => l[1]).map(l => `<span>${l[0]} <b>${esc(l[1])}</b></span>`).join('');
+  const g = goalOf(sv); $('goal').innerHTML = g ? `<p class="gl">${sv.daily ? '今日のお題' : 'お題'} <b>${g.n}</b>　${g.d} <b>${sv.gc ? '達成' : g.p(sv)[1]}</b></p>` : ''; $('labels').innerHTML = (sv.co === 'r' ? `<span class="co">大人コース${yrs(sv) < 22 ? ' <b>22歳から</b>' : ''}</span>` : '') + [['所属', sv.lb.belong], ['住まい', sv.lb.home], ['恋愛', sv.lb.love], ['手持ち', yen(sv.yen)]].filter(l => l[1]).map(l => `<span>${l[0]} <b>${esc(l[1])}</b></span>`).join('');
 }
-function drawPlan() { const sv = G.sv; $('choices').innerHTML = sv.ch.map((c, i) => `<button type="button" data-c="${i}" aria-pressed="${G.plan.includes(c)}">${esc(c)}${HINT[sv.ev?.ch?.[i]?.[3]] ? `<small>${HINT[sv.ev.ch[i][3]]}しだい</small>` : ''}</button>`).join(''); $('plan').innerHTML = G.plan.map((p, i) => sv.ch.includes(p) ? '' : `<button type="button" data-x="${i}" aria-label="計画から外す：${esc(p)}">${esc(p)}　×</button>`).join(''); }
+// 前のターンで変わったものを、結果のすぐ下に並べる
+const changes = sv => { const n = sv.nx || {}, L = ST.filter(([k]) => sv.dl[k]).map(([k, t]) => [(sv.dl[k] > 0) === (k !== 's') ? 'up' : 'dn', `${t} ${sv.dl[k] > 0 ? '+' : '−'}${Math.abs(sv.dl[k])}`]); if (n.y) L.push([n.y > 0 ? 'up' : 'dn', `手持ち ${n.y > 0 ? '+' : ''}${yen(n.y)}`]); for (const [a, r] of (n.p || []).slice(0, 2)) L.push(['', `${a}（${r}）が加わった`]); for (const t of n.t || []) L.push(['', `「${t}」を手に入れた`]); return L.map(([c, t]) => `<span class="${c}">${esc(t)}</span>`).join(''); };
+function drawPlan() { const sv = G.sv, at = document.activeElement?.closest?.('#choices button')?.dataset.c; $('choices').innerHTML = sv.ch.map((c, i) => { const q = sv.ev?.ch?.[i]?.[3]; return `<button type="button" data-c="${i}"${quick() ? '' : ` aria-pressed="${G.plan.includes(c)}"`}>${esc(c)}${HINT[q] ? `<small>${HINT[q]}しだい・${chance(odds(sv, q, sv.ev.k + i))}</small>` : ''}</button>`; }).join(''); if (at != null) $('choices').children[at]?.focus(); runLabel(); $('plan').innerHTML = G.plan.map((p, i) => sv.ch.includes(p) ? '' : `<button type="button" data-x="${i}" aria-label="計画から外す：${esc(p)}">${esc(p)}　×</button>`).join(''); }
 function setCards(sv, list, o = {}) {
   const box = $('cards'), age = (o.age ?? sv.age) / 12, c = list[0], k = c[0] + c[2];
-  $('res').innerHTML = o.wait || !(o.plan?.length || o.res) ? '' : `${o.plan?.length ? `<small>選んだ行動</small><b>${esc(o.plan.join('、'))}</b>` : ''}${o.res ? `<p>${esc(o.res)}</p>` : ''}`;
+  $('res').innerHTML = o.wait || !(o.plan?.length || o.res) ? '' : `${o.plan?.length ? `<b>${esc(o.plan.join('、'))}</b>` : ''}${o.res ? `<p>${esc(o.res)}</p>` : ''}${sv.turn ? `<div class="fx">${changes(sv)}</div>` : ''}`;
   let el = box.firstElementChild; if (o.reset || el?.dataset.k !== k) { box.innerHTML = `<article class="card${o.wait ? ' wait' : ''}">${sceneSvg(SC[c[2]] ? c[2] : 'home', { age, sex: sv.sex, seed: hash(sv.id), mood: sv.st.p }, esc(c[0]))}<div><h3>${esc(c[0])}</h3>${c[3] ? `<p class="ld">${esc(c[3])}</p>` : ''}<p class="tx1"></p></div></article>`; el = box.firstElementChild; el.dataset.k = k; }
   const p = el.querySelector('.tx1'); if (p.textContent !== c[1]) p.textContent = c[1];
-  if (o.reset) (wide.matches ? $('p-story') : document.querySelector('.cols')).scrollTop = 0;
+  if (o.reset) { (wide.matches ? $('p-story') : document.querySelector('.cols')).scrollTop = 0; if (G.key) { G.key = 0; ($('res').innerHTML ? $('res') : $('choices').firstElementChild)?.focus({ preventScroll: true }); } }
 }
 const groups = sv => { const L = alive(sv), a = L.filter(p => p.fm), b = L.filter(p => !p.fm); return [['家族', a], ['友だち・知りあい', b]].filter(g => g[1].length > 1); };
 function drawPeople(sv) {
@@ -541,8 +634,9 @@ function drawPeople(sv) {
 }
 function drawMoney(sv) { $('p-money').innerHTML = `<h2>お財布</h2><div class="bal"><small>手持ち</small><div class="big ${sv.yen < 0 ? 'red' : ''}">${yen(sv.yen)}</div></div><div>${sv.tx.map(t => `<div class="tx"><span>${t[0]}歳</span><span>${esc(t[1])}</span><span class="${t[2] < 0 ? 'red' : ''}">${t[2] > 0 ? '+' : ''}${yen(t[2])}</span></div>`).join('') || '<p class="sm">まだお金の出入りがありません。</p>'}</div><h2>持ち物</h2><div class="bag">${sv.bag.map(b => `<span>${esc(b[0])} <small>${esc(b[1])}</small></span>`).join('') || '<p class="sm">まだ何も持っていません。</p>'}</div>`; }
 function drawSns(sv) {
-  const can = yrs(sv) >= 13; $('p-sns').innerHTML = `<h2>${talkPlace(sv)}</h2>${can ? `<form id="postF" class="say"><input id="postT" maxlength="500" placeholder="いま思っていること" aria-label="投稿の本文" autocomplete="off"><button class="go">投稿</button></form>` : '<p class="sm">13歳になると、自分でも発信できます。</p>'}<div>${sv.sns.map(s => { const p = findP(sv, s.n); return `<div class="post">${s.me ? faceMe(sv) : p ? faceP(sv, p) : faceSvg({ age: 20 + hash(s.n) % 50, sex: hash(s.n) % 2 ? '女' : '男', seed: hash(s.n) })}<div><b>${esc(s.n)}</b> <small>${int(s.y)}年</small><p>${esc(s.t)}</p>${(s.r || []).map(r => `<p class="rp"><b>${esc(r[0])}</b>　${esc(r[1])}</p>`).join('')}<small>共感 ${int(s.l).toLocaleString()}</small></div></div>`; }).join('') || '<p class="sm">まだ静かです。時間を進めると、まわりの声が届きます。</p>'}</div>`;
-  if (can) $('postF').onsubmit = e => { e.preventDefault(); const t = $('postT').value.trim(); if (!t || G.busy) return; const l = Math.round(Math.pow(sv.st.c / 10, 2) * Math.random() * (talkPlace(sv) === 'SNS' ? 3 : 1)); sv.pc = (sv.pc || 0) + 1; checkAch(sv); const R = CARE.test(t) ? [] : alive(sv).filter(p => yearOf(sv) - p.b >= 12).sort(() => Math.random() - .5).slice(0, 1 + rnd(2)), LS2 = REPLIES.find(q => q[0].test(t))[1]; const rr = []; for (const p of R) { const x = pick(LS2.filter(z => !rr.some(q => q[1] === z))); rr.push([p.n.split(' ').pop(), x]); }
+  const can = yrs(sv) >= 13; $('p-sns').innerHTML = `<h2>${talkPlace(sv)}</h2>${can ? `<form id="postF" class="say"><input id="postT" maxlength="500" placeholder="いま思っていること" aria-label="投稿の本文" autocomplete="off"><button class="go">投稿</button></form><p id="postM" role="status"></p>` : '<p class="sm">13歳になると、自分でも発信できます。</p>'}<div>${sv.sns.map(s => { const p = findP(sv, s.n); return `<div class="post">${s.me ? faceMe(sv) : p ? faceP(sv, p) : faceSvg({ age: 20 + hash(s.n) % 50, sex: hash(s.n) % 2 ? '女' : '男', seed: hash(s.n) })}<div><b>${esc(s.n)}</b> <small>${int(s.y)}年</small><p>${esc(s.t)}</p>${(s.r || []).map(r => `<p class="rp"><b>${esc(r[0])}</b>　${esc(r[1])}</p>`).join('')}<small>共感 ${int(s.l).toLocaleString()}</small></div></div>`; }).join('') || '<p class="sm">まだ静かです。時間を進めると、まわりの声が届きます。</p>'}</div>`;
+  if (can) $('postF').onsubmit = e => { e.preventDefault(); const t = $('postT').value.trim(); if (!t || G.busy) return;
+    if (CARE.test(t) || NEVER.test(t) || SEX.test(t)) { $('postM').innerHTML = CARE.test(t) ? 'この言葉は、ここには流しません。もし、あなた自身がつらい気持ちでいるなら、よりそいホットライン <b>0120-279-338</b>（24時間・無料）に電話で話せます。' : 'この内容は発信できません。言葉をかえてください。'; return; } const l = Math.round(Math.pow(sv.st.c / 10, 2) * Math.random() * (talkPlace(sv) === 'SNS' ? 3 : 1)); sv.pc = (sv.pc || 0) + 1; checkAch(sv); const R = alive(sv).filter(p => yearOf(sv) - p.b >= 12).sort(() => Math.random() - .5).slice(0, 1 + rnd(2)), LS2 = REPLIES.find(q => q[0].test(t))[1]; const rr = []; for (const p of R) { const x = pick(LS2.filter(z => !rr.some(q => q[1] === z))); rr.push([p.n.split(' ').pop(), x]); }
     sv.sns.unshift({ n: `${sv.sn} ${sv.gn}`, t, l, me: 1, a: yrs(sv), y: yearOf(sv), ...(G.mode === 'ai' ? {} : { r: rr }) }); sv.posted.push(t); save(sv); drawSns(sv); };
 }
 const yearbook = sv => allTurns(sv).reverse().map(s => `<details class="yr0"><summary style="justify-content:flex-start;text-decoration:none;gap:12px;border-top:2px solid var(--line)"><b style="flex:none">${Math.floor(s.a / 12)}歳</b><span>${esc(s.c.map(c => c[0]).join('、'))}</span></summary>${s.p?.length ? `<p class="sm">${esc(s.p.map(p => `「${p}」`).join(''))}</p>` : ''}${s.r ? `<p style="margin:0 0 10px;white-space:pre-wrap">${esc(s.r)}</p>` : ''}${s.c.map(c => `<p style="margin:0 0 10px"><b>${esc(c[0])}</b>　${esc((c[3] || '') + c[1])}</p>`).join('')}</details>`).join('');
@@ -584,28 +678,34 @@ function reveal(sv, make) {
 ${g ? `<p class="gl">${sv.daily ? '今日のお題' : 'お題'}「${g.n}」<br><b>${g.d}</b></p>` : ''}${kin ? `<p class="gl"><b>${esc(sv.sn)}家の${sv.gen}代目</b><br>前の代の主人公が、${sv.pp[0].r}として待っています。</p>` : ''}<dl><dt>名前</dt><dd>${esc(sv.sn)} ${esc(sv.gn)}（${sv.sex}）</dd><dt>家計</dt><dd>${sv.wealth}</dd><dt>家族</dt><dd>${sv.fam}・${sv.sib}</dd><dt>そばの人</dt><dd>${par.map(p => `${esc(p.n.split(' ').pop())}（${p.r}）`).join('、')}</dd><dt>才能</dt><dd>${sv.tal.join('、')}</dd></dl>
 <div class="odds"><small>この組み合わせが出る確率（ゲーム内の抽選）</small><div class="big">約${oddsText(sv.odds)}</div></div><div class="row"><button class="go" id="bGo">この人生を生きる</button>${sv.daily ? '<button class="quiet" data-close>やめる</button>' : kin ? '<button class="quiet" data-close>戻る</button>' : '<button class="quiet" id="bRe">引きなおす</button>'}</div></div>`, 'birth');
   if ($('bRe')) $('bRe').onclick = () => { $('dlg').close(); spin(make); };
-  $('bGo').onclick = () => { $('dlg').close(); G.sv = sv; const born = `${sv.by}年${sv.bm}月。${sv.pref}の${sv.town}、${sv.house}に、あなたは生まれた。${par[0] ? `${par[0].r}の${par[0].n.split(' ').pop()}が、小さな手に指を一本にぎらせた。` : ''}窓の外で、だれかの笑い声がした。`; sv.story.push({ a: 0, y: sv.by, p: [], r: born, c: [nextEvent(sv)] }); save(sv); saveMeta(); resume(sv.id); gain(sv, 'birth'); checkAch(sv); $('span').value = g?.span || 0; save(sv); };
+  $('bGo').onclick = () => { $('dlg').close(); askKeep(); G.sv = sv; const born = `${sv.by}年${sv.bm}月。${sv.pref}の${sv.town}、${sv.house}に、あなたは生まれた。${par[0] ? `${par[0].r}の${par[0].n.split(' ').pop()}が、小さな手に指を一本にぎらせた。` : ''}窓の外で、だれかの笑い声がした。`; sv.story.push({ a: 0, y: sv.by, p: [], r: born, c: [nextEvent(sv)] }); save(sv); saveMeta(); resume(sv.id); gain(sv, 'birth'); checkAch(sv); $('span').value = g?.span || 0; save(sv); };
 }
 $('machine').innerHTML = machine(); $('machine').onclick = $('spin').onclick = () => spin();
 $('saves').onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.open) return resume(b.dataset.open); const s = store.saves[b.dataset.del]; dialog(`<h2>記録を消しますか</h2><p>${esc(s.sn)} ${esc(s.gn)}（${yrs(s)}歳）のセーブデータを消します。元には戻せません。</p><div class="row"><button class="go" id="delGo">消す</button><button class="quiet" data-close>残す</button></div>`); $('delGo').onclick = () => { removeSave(s.id); $('dlg').close(); drawTitle(); }; };
 $('rankSeg').onclick = e => { const r = e.target.closest('button')?.dataset.r; if (r) { G.rank = r; drawRank(); if (r !== 'me') loadBoard(); } };
-$('mAi').onclick = () => { const can = !!globalThis.claude?.use; dialog(`<h2>語り手の設定</h2><p><b>内蔵の台本</b>　用意した${listed().length.toLocaleString()}の出来事で進みます。Claudeの利用枠は使いません。</p><p><b>AIの語り</b>　入力した行動に合わせて、毎回ちがう物語をAIが書きます。進むたびに、あなたのClaudeの利用枠を使います。${can ? '' : 'claude.aiで開いたときだけ選べます。'}</p><div class="row"><button class="${G.mode === 'ai' ? 'quiet' : 'go'}" data-m="local">内蔵の台本</button><button class="${G.mode === 'ai' ? 'go' : 'quiet'}" data-m="ai" ${can ? '' : 'disabled'}>AIの語り</button></div>`); $('dlg').querySelectorAll('[data-m]').forEach(b => b.onclick = () => { G.mode = b.dataset.m; LS.set('ug:mode2', G.mode); if (G.mode === 'ai') callAI(); $('dlg').close(); badge(); }); };
+$('mAi').onclick = () => { const can = !!globalThis.claude?.use; dialog(`<h2>設定</h2><h3>語り手</h3><p><b>内蔵の台本</b>　用意した${listed().length.toLocaleString()}の出来事で進みます。Claudeの利用枠は使いません。</p><p><b>AIの語り</b>　入力した行動に合わせて、毎回ちがう物語をAIが書きます。進むたびに、あなたのClaudeの利用枠を使います。${can ? '' : 'claude.aiで開いたときだけ選べます。'}</p><div class="row"><button class="${G.mode === 'ai' ? 'quiet' : 'go'}" data-m="local">内蔵の台本</button><button class="${G.mode === 'ai' ? 'go' : 'quiet'}" data-m="ai" ${can ? '' : 'disabled'}>AIの語り</button></div><h3>進めかた</h3><label class="tap" for="tap2"><input type="checkbox" id="tap2" ${quick() ? 'checked' : ''}>行動を選んだら、すぐ進む</label><p class="sm">外すと、選んだあとに「選んだ行動で進む」を押すまで、時間は進みません。</p><button class="quiet" data-close>閉じる</button>`); $('tap2').onchange = e => LS.set('ug:tap', e.target.checked); $('dlg').querySelectorAll('[data-m]').forEach(b => b.onclick = () => { G.mode = b.dataset.m; LS.set('ug:mode2', G.mode); if (G.mode === 'ai') callAI(); $('dlg').close(); badge(); }); };
 $('course').onclick = e => { const c = e.target.closest('button')?.dataset.co; if (c) setCourse(c, c => LS.set('ug:course', c)); }; $('moveB').onclick = moveDialog;
 $('perkB').onclick = perkDialog; $('goalB').onclick = goalDialog; $('achAll').onclick = () => { G.allAch = !G.allAch; drawTitle(); };
 $('map').onclick = e => { const p = e.target.closest('button')?.dataset.pref; if (!p) return; const L = allLives().filter(l => l.pr === p).sort((a, b) => b.s - a.s); dialog(`<h2>${p}</h2><p>${PREF.find(x => x[0] === p)[2]}</p>${L.length ? `<p>ここで${L.length}つの人生を生きました。</p><div>${L.slice(0, 20).map(l => `<div class="rk"><span></span><div><b>${esc(l.t)}</b><small>${esc(l.n)}・享年${int(l.a)}</small></div><span class="big">${int(l.s)}</span></div>`).join('')}</div>` : '<p>まだここで生ききった人生はありません。</p>'}<button class="quiet" data-close>閉じる</button>`); };
 $('oPref').innerHTML = '<option value="">おまかせ</option>' + PREF.map(p => `<option>${p[0]}</option>`).join(''); $('oTal').innerHTML = '<option value="">おまかせ</option>' + TALENT.map(t => `<option>${t[0]}</option>`).join('');
-$('mBack').onclick = toTitle;
+$('mBack').onclick = goTitle; $('cont').onclick = () => resume($('cont').dataset.id);
 $('mMenu').onclick = () => { if (G.sv.over) return; dialog(`<h2>最期まで早送り</h2><p>残りの人生を一気に進めて、エンディングへ向かいます。いま書いてある計画は、その後の生き方に反映されます。</p><div class="row"><button class="go" id="ffGo">最期まで進める</button><button class="quiet" data-close>まだ生きる</button></div>`); $('ffGo').onclick = () => { $('dlg').close(); advance({ toEnd: true }); }; };
 const setTab = t => { G.tab = t; if (t === 'log') drawLog(G.sv); $('play').dataset.tab = t; $('tabs').querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', b.dataset.t === t)); (wide.matches ? $('side') : document.querySelector('.cols')).scrollTop = 0; };
 $('tabs').onclick = e => { const t = e.target.closest('button')?.dataset.t; if (t) setTab(t); };
 wide.addEventListener('change', () => { if (G.view === 'play') { G.tab = wide.matches && G.tab === 'story' ? 'people' : G.tab; drawPlay(false); } });
 $('p-people').onclick = e => { const b = e.target.closest('button'); if (!b || G.busy) return; if (b.dataset.g) { const g = groups(G.sv)[+b.dataset.g]; openChat(g[1].slice(0, 8), g[0]); } else openChat([G.sv.pp[+b.dataset.p]]); };
 const addPlan = t => { if (!t) return; G.plan.push(t); drawPlan(); snapHot(); };
-$('choices').onclick = e => { const i = e.target.closest('button')?.dataset.c; if (i == null) return; const c = G.sv.ch[i]; if (G.plan.includes(c)) G.plan = G.plan.filter(p => p !== c); else G.plan = [c, ...G.plan.filter(p => !G.sv.ch.includes(p))]; drawPlan(); snapHot(); };
+$('tap').onchange = e => { LS.set('ug:tap', e.target.checked); G.plan = []; drawPlan(); };
+// 数字の1〜3でも行動を選べる
+addEventListener('keydown', e => { if (G.view !== 'play' || G.busy || $('dlg').open || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) || !/^[1-9]$/.test(e.key)) return; $('choices').children[e.key - 1]?.click(); });
+$('choices').onclick = e => { const i = e.target.closest('button')?.dataset.c; if (i == null || G.busy) return; const c = G.sv.ch[i];
+  // すぐ進む設定：続けて2回おしても、次の場面の行動までは選ばない。文を書きかけのときは、消さずに確かめてもらう
+  if (quick() && !$('say').value.trim()) { if (e.detail && performance.now() - G.shown < 380) return; G.key = !e.detail; G.plan = [c]; return advance(); } if (G.plan.includes(c)) G.plan = G.plan.filter(p => p !== c); else G.plan = [c, ...G.plan.filter(p => !G.sv.ch.includes(p))]; drawPlan(); snapHot(); };
 $('plan').onclick = e => { const i = e.target.closest('button')?.dataset.x; if (i != null) { G.plan.splice(+i, 1); drawPlan(); } };
 $('add').onclick = () => { addPlan($('say').value.trim()); $('say').value = ''; $('say').focus(); };
-$('say').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('add').click(); } };
-$('act').onsubmit = e => { e.preventDefault(); advance(); };
+$('say').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (G.mode === 'ai') $('add').click(); else if ($('say').value.trim()) advance(); } };
+$('say').addEventListener('input', () => { if (!G.busy) runLabel(); });
+$('act').onsubmit = e => { e.preventDefault(); G.key = document.activeElement === $('run') && document.activeElement.matches(':focus-visible'); advance(); };
 $('notice').onclick = e => { const d = e.target.closest('button')?.dataset.do; if (d === 'end') showEnd(G.sv); if (d === 'retry' || d === 'local') { const end = G.sv.roll?.key === 'end'; advance({ local: d === 'local', toEnd: end }); } };
 
 // ---------- 起動 ----------
@@ -615,8 +715,21 @@ $('say').addEventListener('input', snapHot);
 function start(st) {
   if (G.view === 'title' && st?.id && store.saves[st.id]) { resume(st.id); if (G.view === 'play') { G.plan = st.plan || []; $('say').value = st.say || ''; if (!wide.matches && st.tab) G.tab = st.tab; drawPlay(true); } }
 }
+$('keep').onclick = e => { const k = e.target.closest('button')?.dataset.k; if (k === 'bak') moveDialog(); if (k === 'inst') { const p = G.inst; G.inst = null; p.prompt(); drawTitle(); } if (k === 'home') dialog(`<h2>ホーム画面に追加する</h2><p>ホーム画面から開くと、画面が広くなり、記録も7日で消えなくなります。ただし、いまの記録は自動では移りません。次の順で移してください。</p><ol class="steps"><li>「控えを取る」で、記録の文字をコピーする</li><li>ブラウザの共有ボタンから「ホーム画面に追加」を選ぶ</li><li>ホーム画面の「うまれガチャ」を開き、「記録の引っ越し」の「読みこむ」に貼る</li></ol><div class="row"><button class="go" id="hmGo">控えを取る</button><button class="quiet" data-close>閉じる</button></div>`), $('hmGo').onclick = moveDialog; };
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); G.inst = e; if (G.view === 'title') drawKeep(Object.values(store.saves)); });
+addEventListener('pagehide', () => box.flush());
+// 別のタブで進めた人生を、こちらの古い内容で上書きしない
+addEventListener('storage', e => {
+  if (e.key === 'ug:meta') mergeMeta(LS.get('ug:meta')); else if (e.key?.startsWith('ug:s-')) { const id = e.key.slice(5), s = LS.get(e.key); if (s ? store.saves[id]?.updated >= s.updated : !LS.get('ug:meta')?.del?.includes(id)) return;
+    if (s) store.saves[id] = s; else delete store.saves[id]; if (G.sv?.id === id && !G.busy) { if (s) { resume(id); toast('別のタブで進んだところに合わせました'); } else toTitle(); } } else return;
+  if (G.view === 'title') drawTitle();
+});
 G.mode = LS.get('ug:mode2') || 'local'; loadLocal(); if (G.mode === 'ai') callAI(); drawTitle();
 connectCloud().then(loadBoard).catch(() => { });
+const back = history.state?.ug; if (back && !hot && store.saves[back]) resume(back); else if (back) try { history.replaceState(null, ''); } catch { }
 hot?.ready ? hot.ready(start) : start(hot?.data ?? {});
-globalThis.__ug = { talkBack, castEvent, leadOf, lifeTitle, newFriend, packAll, unpackAll, birth, rollTime, turnLocal, apply, nextEvent, parseTurn, baseScore, yrs, G, store, save, allTurns, heir, finish, dailyBirth, earned, balance, allLives, saveMeta, checkTotals };
+loadBox().catch(() => { });
+// 電波がなくても遊べるようにする（ふつうのブラウザで公開ページを開いたときだけ）
+if (!globalThis.claude && 'serviceWorker' in navigator && (location.hostname.endsWith('.github.io') || /[?&]sw=1/.test(location.search))) navigator.serviceWorker.register('sw.js').catch(() => { });
+globalThis.__ug = { talkBack, castEvent, leadOf, lifeTitle, newFriend, packAll, unpackAll, birth, rollTime, turnLocal, apply, nextEvent, parseTurn, baseScore, scoreParts, odds, WISH, SEX, NEVER, yrs, G, store, save, allTurns, heir, finish, dailyBirth, earned, balance, allLives, saveMeta, checkTotals };
 }

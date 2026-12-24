@@ -1,0 +1,6 @@
+// 全部の試験を並行で流す： node tests/run.js  （一部だけなら node tests/run.js ui1 depth）
+const { spawn } = require('child_process'), path = require('path'), fs = require('fs');
+const all = fs.readdirSync(__dirname).filter(f => f.endsWith('.js') && !['t.js', 'run.js'].includes(f)).map(f => f.slice(0, -3)), list = process.argv.length > 2 ? process.argv.slice(2) : all;
+let port = 8200, bad = 0; const q = [...list], t0 = Date.now();
+const one = () => { const n = q.shift(); if (!n) return Promise.resolve(); const node = fs.readFileSync(path.join(__dirname, n + '.js'), 'utf8').startsWith('// node'); return new Promise(res => { let out = ''; const c = spawn('node', node ? [path.join(__dirname, n + '.js')] : [path.join(__dirname, 't.js'), './' + n + '.js', String(port++)], { cwd: __dirname, timeout: 100000 }); c.stdout.on('data', d => out += d); c.stderr.on('data', d => out += d); c.on('close', code => { if (code) bad++; const L = out.split('\n').filter(l => code ? !/^OK/.test(l) : /^(結果|狙い|\{)/.test(l)); console.log(`${code ? '✗' : '✓'} ${n}${L.length ? '\n  ' + L.join('\n  ').slice(0, 3000) : ''}`); res(); }); }).then(one); };
+Promise.all(Array.from({ length: 4 }, one)).then(() => { console.log(`${list.length - bad} / ${list.length} 通過（${Math.round((Date.now() - t0) / 1000)}秒）`); process.exitCode = bad ? 1 : 0; });

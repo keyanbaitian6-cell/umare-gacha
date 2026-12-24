@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>うまれガチャ</title>
+<meta name="claude:search" content="日本のどこかに0歳で生まれ、最期まで一生を生きる人生シミュレーションゲーム。ガチャの機械を回して都道府県・家庭・才能を引き、行動を言葉で入力するとAIが物語を返す。人物との会話、お財布、持ち物、SNS、実績、ランキングに加え、47都道府県の制覇地図、図鑑、お題、お守り、子の人生へ続く家系のやりこみ要素つき。黄色い壁と赤いガチャ機械の絵柄。人生ゲーム、テキストアドベンチャー、人生ガチャ。">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=Zen+Maru+Gothic:wght@500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="title">
+  <div class="bar"><span id="aiBadge">語り手を呼んでいます</span><button id="mAi" class="quiet">語り手の設定</button><claude-share></claude-share></div>
+  <section class="hero">
+    <div class="copy">
+      <h1>うまれガチャ</h1>
+      <p>47都道府県のどこか、どんな家に生まれるかは回すまでわからない。0歳から最期まで、行動を言葉で入力して一生を生きる人生ゲーム。</p>
+    </div>
+    <button id="machine" aria-label="ガチャを回す"></button>
+    <div class="start">
+      <button id="spin" class="go">ガチャを回す</button>
+      <div class="two"><button id="goalB">お題に挑む</button><button id="perkB">お守り</button></div>
+      <details id="opt"><summary>生まれる前に決めておく</summary>
+        <div class="fields">
+          <label for="oEra">時代<select id="oEra"><option value="">おまかせ</option><option value="s">昭和（1950年〜）</option><option value="h">平成</option><option value="r">令和</option></select></label>
+          <label for="oSex">性別<select id="oSex"><option value="">おまかせ</option><option>女</option><option>男</option></select></label>
+          <label for="oName">下の名前<input id="oName" maxlength="8" placeholder="おまかせ" autocomplete="off"></label>
+          <label for="oPref" id="oPrefL" hidden>生まれる土地<select id="oPref"></select></label>
+          <label for="oTal" id="oTalL" hidden>才能<select id="oTal"></select></label>
+        </div>
+      </details>
+    </div>
+  </section>
+  <section id="cardR" aria-label="常連カード"></section>
+  <section class="shelf">
+    <div><h2>続きから</h2><div id="saves"></div></div>
+    <div><h2>生ききった人生</h2><div class="seg" id="rankSeg" role="group" aria-label="並べかた"></div><div id="rank"></div></div>
+    <div class="full"><h2>47都道府県の地図 <small id="mapN"></small></h2><p class="sm">生ききった土地が赤く、70点以上で金色になります。押すと、その土地での人生が見られます。</p><div id="map"></div></div>
+    <div class="full" id="linesB"><h2>家系</h2><div id="lines"></div></div>
+    <div class="full"><h2>図鑑</h2><div id="zukan"></div></div>
+    <div class="full"><div class="hd"><h2>実績 <small id="achN"></small></h2><button id="achAll" class="quiet"></button></div><div id="achT" class="ach"></div></div>
+  </section>
+  <p class="foot">都道府県は2020年国勢調査の人口（概数）に合わせた確率で出ます。家庭や才能の確率はゲーム用に決めた値です。登場する人物・会社・学校は架空のものです。</p>
+</main>
+
+<main id="play" hidden>
+  <header id="hud"><button id="mBack" class="quiet" aria-label="タイトルへ戻る">戻る</button><div id="face"></div><div id="who"></div><div id="age"></div><button id="mMenu" class="quiet">早送り</button><div id="life" aria-hidden="true"></div></header>
+  <div class="cols">
+    <section id="p-story" class="pane">
+      <div id="stats"></div>
+      <div id="labels"></div>
+      <div id="res"></div>
+      <div id="cards"></div>
+      <div id="notice" role="status"></div>
+      <form id="act">
+        <div id="choices"></div>
+        <div id="plan"></div>
+        <div class="say"><textarea id="say" rows="1" maxlength="2000" placeholder="やりたいことを自由に書く" aria-label="やりたいこと"></textarea><button type="button" id="add" class="quiet">計画に足す</button></div>
+        <div class="run"><label for="span">進める時間<select id="span"><option value="0">おまかせ</option><option value="1">1か月</option><option value="3">3か月</option><option value="6">半年</option><option value="12">1年</option><option value="36">3年</option><option value="120">10年</option></select></label><button id="run" class="go">この計画で進む</button></div>
+      </form>
+    </section>
+    <aside id="side">
+      <section id="p-people" class="pane"></section>
+      <section id="p-money" class="pane"></section>
+      <section id="p-sns" class="pane"></section>
+      <section id="p-log" class="pane"></section>
+    </aside>
+  </div>
+  <nav id="tabs" role="tablist" aria-label="画面"></nav>
+</main>
+
+<main id="end" hidden></main>
+<dialog id="dlg"></dialog>
+<div id="toast" role="status"></div>
+<script src="data.js"></script>
+<script src="depth.js"></script>
+<script src="art.js"></script>
+<script src="game.js"></script>
+</body>
+</html>

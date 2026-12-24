@@ -21,7 +21,7 @@ small,.sm{font-size:14px;color:var(--soft);font-family:"Zen Maru Gothic",sans-se
 
 #title{background:var(--sun);min-height:100%}
 #title .bar{display:flex;align-items:center;gap:10px;padding:12px max(5vw,16px);font-size:14px;color:var(--sunink)}
-#aiBadge{margin-right:auto;font-weight:700}
+#aiBadge{margin-right:auto;font-weight:700}#mAi{white-space:nowrap}
 .hero{max-width:1120px;margin:auto;padding:0 max(5vw,16px) 36px;display:grid;justify-items:center;gap:10px;color:var(--sunink)}
 .hero h1{font-size:clamp(42px,11vw,76px);line-height:1.05}
 .hero p{margin-top:10px;max-width:34em}
@@ -73,6 +73,13 @@ summary{cursor:pointer;min-height:44px;display:flex;align-items:center;justify-c
 #act{display:grid;gap:10px}
 #choices{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr))}
 #choices button{text-align:left;border:2px solid var(--ink);line-height:1.45}#choices [aria-pressed=true]{background:var(--ink);color:var(--bg)}#choices [aria-pressed=true]::before{content:"✓ ";font-weight:900}#choices:has([aria-pressed=true]) [aria-pressed=false]{border-color:var(--line);color:var(--soft)}
+#choices small{display:inline-block;margin-left:8px;font-size:13px;color:inherit;opacity:.75}
+.card .ld{font-size:14px;color:var(--soft);border-bottom:2px solid var(--line);padding-bottom:8px;margin-bottom:2px}
+.post .rp{font-size:14px;background:var(--panel);border-radius:12px;padding:6px 12px;margin-top:6px}
+.evz>div{display:grid;grid-template-columns:7em minmax(0,1fr) 5.4em;gap:10px;align-items:center;font-size:14px}.evz small{text-align:right}.evz h3 small{margin-left:6px}
+#labels .co{background:var(--ink);color:var(--bg);border-radius:9px;padding:0 9px}#labels .co b{color:inherit;font-weight:500}
+#course{justify-content:center}#course button{flex:1 1 0;min-height:46px;border-color:var(--sunink);color:var(--sunink)}#course [aria-pressed=true]{background:var(--sunink);color:var(--sun)}
+.dl label.quiet{position:relative;flex:1 1 auto;border-radius:14px;min-height:44px;display:grid;place-items:center;font-weight:700;cursor:pointer}.dl label.quiet input{position:absolute;inset:0;opacity:0;cursor:pointer}.dl textarea[readonly]{font-size:13px;overflow-wrap:anywhere}
 #plan{display:flex;flex-wrap:wrap;gap:6px}#plan button{background:var(--ink);color:var(--bg);font-size:14px;min-height:40px;padding:4px 12px;border-radius:20px;text-align:left}
 .say{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end}.say button{font-size:14px;min-height:48px}
 .run{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:10px;align-items:end}.run label{font-size:14px;color:var(--soft)}.run select{font-size:16px;color:var(--ink)}.run .go{min-height:48px;margin-bottom:4px}

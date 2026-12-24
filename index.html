@@ -3,15 +3,16 @@
 <head>
 <meta charset="utf-8">
 <title>うまれガチャ</title>
-<meta name="claude:search" content="日本のどこかに0歳で生まれ、最期まで一生を生きる人生シミュレーションゲーム。ガチャの機械を回して都道府県・家庭・才能を引き、行動を言葉で入力するとAIが物語を返す。人物との会話、お財布、持ち物、SNS、実績、ランキングに加え、47都道府県の制覇地図、図鑑、お題、お守り、子の人生へ続く家系のやりこみ要素つき。黄色い壁と赤いガチャ機械の絵柄。人生ゲーム、テキストアドベンチャー、人生ガチャ。">
+<meta name="claude:search" content="日本のどこかに0歳で生まれ、最期まで一生を生きる人生シミュレーションゲーム。ガチャの機械を回して都道府県・家庭・才能を引き、選んだ行動や自由に書いた行動で物語が進む。47都道府県・24の職業・時代ごとの台本を内蔵し、AIの利用枠を使わずに遊べる（AIの語りにも切りかえ可）。ふつうコースと大人コース（R-18）。人物との会話、お財布、SNS、実績、制覇地図、図鑑、お題、お守り、子の人生へ続く家系。黄色い壁と赤いガチャ機械の絵柄。人生ゲーム、テキストアドベンチャー、人生ガチャ。">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23fff'/%3E%3Cpath d='M1 16a15 15 0 0 1 30 0z' fill='%23d9281f'/%3E%3Ccircle cx='16' cy='16' r='14.4' fill='none' stroke='%23241a2e' stroke-width='1.2'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=Zen+Maru+Gothic:wght@500;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <main id="title">
-  <div class="bar"><span id="aiBadge">語り手を呼んでいます</span><button id="mAi" class="quiet">語り手の設定</button><claude-share></claude-share></div>
+  <div class="bar"><span id="aiBadge">語り手：内蔵の台本（利用枠なし）</span><button id="mAi" class="quiet">語り手の設定</button><claude-share></claude-share></div>
   <section class="hero">
     <div class="copy">
       <h1>うまれガチャ</h1>
@@ -19,6 +20,7 @@
     </div>
     <button id="machine" aria-label="ガチャを回す"></button>
     <div class="start">
+      <div id="course" class="seg" role="group" aria-label="コース"><button type="button" data-co="n">ふつうコース</button><button type="button" data-co="r">大人コース R-18</button></div>
       <button id="spin" class="go">ガチャを回す</button>
       <div class="two"><button id="goalB">お題に挑む</button><button id="perkB">お守り</button></div>
       <details id="opt"><summary>生まれる前に決めておく</summary>
@@ -34,7 +36,7 @@
   </section>
   <section id="cardR" aria-label="常連カード"></section>
   <section class="shelf">
-    <div><h2>続きから</h2><div id="saves"></div></div>
+    <div><div class="hd"><h2>続きから</h2><button id="moveB" class="quiet">記録の引っ越し</button></div><div id="saves"></div></div>
     <div><h2>生ききった人生</h2><div class="seg" id="rankSeg" role="group" aria-label="並べかた"></div><div id="rank"></div></div>
     <div class="full"><h2>47都道府県の地図 <small id="mapN"></small></h2><p class="sm">生ききった土地が赤く、70点以上で金色になります。押すと、その土地での人生が見られます。</p><div id="map"></div></div>
     <div class="full" id="linesB"><h2>家系</h2><div id="lines"></div></div>
@@ -76,6 +78,18 @@
 <script src="data.js"></script>
 <script src="depth.js"></script>
 <script src="art.js"></script>
+<script src="story/engine.js"></script>
+<script src="story/young.js"></script>
+<script src="story/adult.js"></script>
+<script src="story/people.js"></script>
+<script src="story/work.js"></script>
+<script src="story/land.js"></script>
+<script src="story/table.js"></script>
+<script src="story/era.js"></script>
+<script src="story/gate.js"></script>
+<script src="story/talk.js"></script>
+<script src="story/voice.js"></script>
+<script src="story/night.js"></script>
 <script src="game.js"></script>
 </body>
 </html>

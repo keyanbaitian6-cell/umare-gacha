@@ -1,5 +1,5 @@
 module.exports=async({mk,over,errs,T})=>{const ok=(c,l)=>{console.log(c?'OK  ':'NG  ',l);if(!c)errs.push('NG '+l)};
-let p=await mk(390,800,true);await p.waitForTimeout(1200);await p.screenshot({path:T+'/1title.png'});await over(p,'title');
+let p=await mk(390,800,'ai');await p.waitForTimeout(1200);await p.screenshot({path:T+'/1title.png'});await over(p,'title');
 await p.click('#spin');await p.waitForSelector('#bGo',{timeout:6000});await p.waitForTimeout(400);await p.screenshot({path:T+'/2birth.png'});
 await p.click('#bGo');await p.waitForTimeout(600);await p.screenshot({path:T+'/3play.png'});await over(p,'play');
 ok(await p.locator('#choices button').count()===3,'最初の選択肢が3つ');

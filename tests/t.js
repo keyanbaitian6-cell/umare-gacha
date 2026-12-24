@@ -15,7 +15,7 @@ const mock=()=>{ // 模擬の claude
   window.claude={use:async n=>({sample,db:{collection:col,doc},user:{id:async()=>'u1'}})[n]||null};
 };
 (async()=>{const b=await chromium.launch();const errs=[];
-const mk=async(w,h,m,scheme='light')=>{const c=await b.newContext({viewport:{width:w,height:h},colorScheme:scheme});const p=await c.newPage();p.setDefaultTimeout(8000);p.on('pageerror',e=>errs.push(String(e.stack).slice(0,400)));p.on('console',x=>x.type()==='error'&&!/ERR_|Failed to load/.test(x.text())&&errs.push(x.text().slice(0,300)));if(m)await p.addInitScript(mock);await p.goto('http://localhost:'+(+process.argv[3]||8123)+'/');await p.waitForTimeout(700);return p};
+const mk=async(w,h,m,scheme='light')=>{const c=await b.newContext({viewport:{width:w,height:h},colorScheme:scheme});const p=await c.newPage();p.setDefaultTimeout(8000);p.on('pageerror',e=>errs.push(String(e.stack).slice(0,400)));p.on('console',x=>x.type()==='error'&&!/ERR_|Failed to load/.test(x.text())&&errs.push(x.text().slice(0,300)));if(m)await p.addInitScript(mock);if(m==='ai')await p.addInitScript(()=>localStorage.setItem('ug:mode2','"ai"'));await p.goto('http://localhost:'+(+process.argv[3]||8123)+'/');await p.waitForTimeout(700);return p};
 const over=async(p,l)=>{const o=await p.evaluate(()=>[document.documentElement.scrollWidth,innerWidth]);if(o[0]>o[1])errs.push('横はみ出し '+l+' '+o)};
 module.exports={mk,over,errs,T,b};
 await require(process.argv[2])({mk,over,errs,T,b});console.log('errors:',errs);await b.close();srv.close();if(errs.length)process.exitCode=1})().catch(e=>{console.error(e);process.exit(1)});
